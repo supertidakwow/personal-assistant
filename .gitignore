@@ -1,9 +1,9 @@
+/target
+/venv
 __pycache__/
-*.pyc
-venv/
-.superpowers/
+.env
 profile.md
-en_US-lessac-medium.onnx
-kokoro-v1.0.onnx.env
-credentials.json
-token.json
+profile.md.bak
+/reminder/
+/recordings/
+/models/

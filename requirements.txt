@@ -1,6 +1,0 @@
-ollama
-mcp>=2,<3
-python-telegram-bot[job-queue]
-google-api-python-client
-google-auth-oauthlib
-python-dotenv

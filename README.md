@@ -1,49 +1,148 @@
-# E.V — personal assistant on Telegram
+# Peron • Asisten terminal Rust
 
-Chat with a local Ollama model on Telegram. It reads and edits your Google Calendar through an MCP server, and the bot sends you a Telegram message before each event.
+Peron memakai Rig (`rig-core`) dan Ratatui. Alur kerja mengacu pada commit
+`86ede3ac7722d8edb173a0da457eb88198c43aaa`. Kalender dan bot Telegram tidak diperlukan.
 
-```
-Telegram ─► bot.py ─► agent.py ─► Ollama (local model with tool support)
-              │           └─► MCP (stdio) ─► mcp_servers/calendar_server.py ─► Google Calendar
-              └─ reminder job, every 60s (no AI) ─┘
-```
+## Mulai
 
-- **The AI** turns loose sentences ("besok jam 3 ingetin aku meeting sama Andi", "move the dentist to Friday", "when am I busy this week?") into calendar tool calls.
-- **Reminders** are plain calendar events. Every 60 seconds the bot checks for events starting in the next `REMIND_MINUTES_BEFORE` minutes and messages you. This part uses no model, so a slow or wrong model can't break reminders.
-- If a tool fails, the bot adds the real error under the reply, because small models sometimes claim they succeeded.
-- `profile.md` (git-ignored) is added to the system prompt when it exists.
+Gunakan Rust stable dengan Cargo (edisi 2024). Siapkan CMake dan compiler C++ (Visual Studio Build Tools dengan Desktop development with C++ di Windows). Di Linux siapkan juga
+pkg-config dan header OpenSSL. Pasang libclang atau gunakan binding bawaan whisper-rs dengan variabel lingkungan `WHISPER_DONT_GENERATE_BINDINGS=1` sebelum menjalankan Cargo. Jalankan dari direktori proyek.
 
-## Setup
-
-```bash
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
+```sh
+cargo build --locked
+cargo test --locked
+cargo run --locked -- /help
 ```
 
-1. **Telegram:** create a bot with @BotFather and put the token in `TELEGRAM_TOKEN`. Send your bot a message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `message.chat.id` into `TELEGRAM_CHAT_ID`. The bot ignores every other chat.
-2. **Google Calendar:** in Google Cloud Console, enable the Google Calendar API and create an OAuth client of type *Desktop app*. Download it as `credentials.json` into this folder, add yourself as a test user on the OAuth consent screen, then run:
-   ```bash
-   python mcp_servers/calendar_server.py --login
+Untuk pengaturan permanen, salin `.env.example` ke `.env` jika belum ada.
+Variabel shell lebih diutamakan. Pilih model yang mendukung pemanggilan alat.
+
+### Ollama
+
+Jalankan `ollama serve` jika layanan belum aktif, lalu di terminal lain jalankan
+
+```sh
+ollama pull llama3.1:latest
+cargo run --locked
+```
+
+Default Ollama memakai `http://localhost:11434`. Untuk model lain gunakan
+`PERON_MODEL=qwen3:8b cargo run --locked -- "Halo"` setelah mengunduh modelnya.
+
+### API kompatibel OpenAI Chat Completions
+
+Isi pengaturan berikut di `.env` dan tambahkan kunci pribadi lewat
+`PERON_API_KEY` di pengelola rahasia atau di `.env` lokal.
+
+```dotenv
+PERON_PROVIDER=api
+PERON_MODEL=gpt-4o-mini
+PERON_BASE_URL=https://api.openai.com/v1
+```
+
+Jalankan `cargo run --locked -- "Halo"` untuk satu pertanyaan atau
+`cargo run --locked` untuk percakapan. Untuk server lain, ganti URL dasar
+dan model. Rig menambahkan `/chat/completions` ke URL API.
+Gunakan endpoint tepercaya karena kunci, profil, percakapan dan hasil alat
+dapat dikirim ke sana. Jangan menyimpan rahasia di profil.
+
+## Dashboard
+
+- Enter mengirim pesan. Page Up/Down menggulir, Ctrl-L membersihkan percakapan saat idle, Ctrl-Q atau Ctrl-C keluar.
+- Panel samping muncul mulai lebar 70 kolom. Peron menyimpan dua pasang pesan terakhir selama sesi. Jumlah token mengikuti laporan provider.
+- `/remind 14:30 Minum air`, `/list`, dan `/delete 14:30` berjalan tanpa model. Penghapusan mencakup semua pesan pada jam itu.
+- Pengingat sekali pakai disimpan di `reminder/reminders.json`. Biarkan satu dashboard aktif pada menit tujuan. Jam mengikuti waktu lokal sistem. Tidak ada proses latar setelah keluar.
+- `/profile` membaca profil. `/profile Saya suka jawaban pendek` mengganti seluruh isi. Untuk menyunting dengan model, awali pesan dengan “ubah profil” atau “update my profile”. Salinan sebelumnya disimpan di `profile.md.bak`.
+
+Selain tiga alat pengingat, model dapat mencari web lewat Bing, membaca
+Google News, meminta harga Yahoo Finance (misalnya IHSG atau BBCA.JK),
+dan membaca halaman HTTPS publik. Ketersediaan bergantung pada jaringan
+dan format situs. Pembaca halaman hanya menerima domain dengan IPv4 publik
+di port 443, tanpa pengalihan, maksimal 2 MB. Periksa hasil tindakan model
+dengan `/list` terutama setelah membaca konten eksternal.
+
+Tes integrasi menjalankan kedua protokol dengan server simulasi lokal,
+termasuk pemanggilan alat dan penyimpanan JSON. Tes tidak memakai kunci
+asli, model lokal, atau layanan web eksternal.
+
+## Rekam audio Zoom di Windows
+
+Jalankan Peron di PC Windows yang menjalankan Zoom. Fitur ini bekerja lokal,
+tanpa model AI atau akses akun Zoom. Beri tahu peserta dan dapatkan izin
+sebelum merekam. Zoom tidak menampilkan pemberitahuan rekaman Peron.
+
+1. Pasang FFmpeg untuk Windows dengan dukungan DirectShow, misalnya lewat
+   `winget install Gyan.FFmpeg`. Buka PowerShell baru dan jalankan
+   `ffmpeg -hide_banner -list_devices true -f dshow -i dummy`.
+   Salin nama perangkat bertanda audio. Pesan error setelah daftar perangkat
+   muncul wajar karena perintah ini hanya untuk melihat daftar.
+2. Pilih sumber suara peserta.
+   - **Stereo Mix** dapat diaktifkan di pengaturan suara Windows jika driver
+     mendukungnya. Pilih speaker yang sesuai di Zoom. Semua suara pada
+     keluaran tersebut bisa ikut terekam, termasuk notifikasi aplikasi lain.
+   - **VB-CABLE** memungkinkan pemisahan suara Zoom. Atur Speaker Zoom ke
+     CABLE Input. Buka `mmsys.cpl`, pilih tab Recording, lalu CABLE Output →
+     Properties → Listen. Aktifkan “Listen to this device” dan arahkan ke
+     headphone fisik agar suara rapat tetap terdengar. Pilih mikrofon fisik
+     di Zoom untuk menghindari umpan balik.
+3. Buat atau sesuaikan `.env`. Ganti nama di bawah sesuai daftar perangkat.
+
+   ```dotenv
+   PERON_MEETING_AUDIO="CABLE Output (VB-Audio Virtual Cable)"
+   PERON_MEETING_MIC=
    ```
-   This writes `token.json`.
-3. **Check:** run `python agent.py "what's on tomorrow?"` and `python -m unittest discover tests`.
-4. **Run:** `python bot.py`. To start it at boot, see `deploy/ev-bot.service`.
 
-## Telegram commands
+   Biarkan mikrofon kosong untuk merekam suara peserta saja. Isi dengan
+   nama mikrofon fisik jika ingin menyertakan suaramu. **Mute di Zoom
+   tidak mematikan mikrofon yang direkam langsung oleh Peron.**
+4. Jalankan `cargo run --locked`. Saat mencoba speaker Zoom, ketik
+   `/record`, tunggu beberapa detik, lalu `/stop`. Dengarkan hasil tes
+   sebelum rapat. Indikator REC menunjukkan proses aktif dan durasi,
+   bukan tingkat volume. Ctrl-Q juga menghentikan rekaman saat keluar.
 
-| Command | |
-|---|---|
-| `/today` | Today's events, read directly with no AI |
-| `/model [name]` | List local models with tool support, or switch to one |
-| `/reset` | Clear the conversation history |
+Hasil audio mono 24 kHz disimpan di `recordings/meeting-*.flac` dan
+diabaikan Git. Peron tidak mengunggah rekaman. Untuk menguji pencampuran
+audio sintetis tanpa perangkat fisik, gunakan
+`cargo test --locked mix_and_decode -- --ignored` dengan FFmpeg di PATH.
 
-Any other text goes to the AI.
+## Whisper lokal
 
-## Calendar MCP tools
+Nama paket dan executable sekarang `peron`. Jika memakai konfigurasi lama,
+ubah awalan variabel `EV_` menjadi `PERON_` di `.env`. Pengaturan Whisper
+terpisah dari model percakapan Rig. Transkrip tidak dikirim ke LLM.
 
-`list_events(start, end)`, `create_event(title, start, end?, description?)`, `update_event(event, date?, new_title?, start?, end?, description?)` and `delete_event(event, date?)`. `update_event` and `delete_event` find the event by words from its title, so the model never handles IDs. If several events match, the error lists them and the model asks you which one. Times are ISO 8601; times without a zone use `TZ_NAME`, and `update_event` also accepts a bare `HH:MM`. To inspect the server: `mcp dev mcp_servers/calendar_server.py`.
+1. Unduh [Whisper Small multibahasa](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.bin)
+   dari distribusi whisper.cpp. Cocokkan SHA-256 dengan metadata berkas
+   di halaman tersebut. Simpan di `models/ggml-small.bin`. Hindari varian
+   `.en` untuk rapat bahasa Indonesia.
+2. Atur `PERON_WHISPER_LANGUAGE=id` atau gunakan `auto` untuk deteksi bahasa.
+   Untuk model GGML lain, ubah `PERON_WHISPER_MODEL`.
+3. Jalankan `cargo run --locked`, lalu gunakan `/record` dan `/stop` di
+   dashboard Windows. Peron memproses audio mono 16 kHz dengan whisper-rs
+   di CPU setiap lima detik. Waktu inferensi menambah jeda. Teks muncul di
+   terminal dan disimpan di samping FLAC sebagai berkas TXT bertanda waktu.
+   Saat berhenti, tunggu hingga potongan terakhir selesai diproses.
+4. Jika CPU tertinggal, potongan yang dilewati ditandai di dashboard.
+   FLAC tetap direkam walaupun model gagal dimuat. Gunakan
+   `PERON_LIVE_TRANSCRIPT=false` jika hanya ingin merekam audio.
 
-## Models
+Untuk transkripsi ulang di Windows atau Linux, gunakan FFmpeg dan jalankan
+`cargo run --locked -- /transcribe "rekaman rapat.flac"`. Perintah ini juga
+tersedia di dashboard. Pemrosesan menggunakan potongan 25 detik, sehingga
+kata di batas potongan bisa terputus. Teks disimpan di folder sumber dengan
+ekstensi `.txt`. Pindahkan transkrip lama dahulu karena Peron tidak akan
+menimpanya. Berkas di luar `recordings/` tidak otomatis diabaikan Git.
 
-Only models whose `ollama show` lists `tools` are offered, and the default is `gemma4:12b`. In a 5-turn local test (create, create on "Friday", move, "what's on this week", cancel), gemma4:12b got every turn right. `llama3.1` sometimes dropped arguments, and `qwen3.5:9b` once broke Ollama's tool-call parser (HTTP 500). If a tool fails, the bot shows the real error under the reply anyway.
+### Overlay perekaman Windows
+
+Saat mengetik `/record` di dashboard, Peron membuka panel kecil di kanan
+atas layar utama. Panel tetap di atas jendela biasa dan bisa digeser dengan
+menyeretnya. Indikator REC dan durasi mengikuti sesi FFmpeg. Panel menampilkan
+potongan teks Whisper terbaru atau status audio saja jika transkripsi dimatikan.
+Teks panjang dapat terpotong di panel. Teks lengkap tetap ada di terminal dan
+berkas transkrip.
+
+Ketik `/stop` atau keluar dengan Ctrl-Q untuk mengakhiri rekaman dan menutup
+panel. Jika panel gagal dibuka, rekaman tetap berjalan dan pesan muncul di
+terminal. Panel bisa terlihat saat berbagi layar. Untuk menyembunyikannya,
+atur `PERON_OVERLAY=false` di `.env` sebelum menjalankan Peron.
