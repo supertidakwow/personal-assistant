@@ -90,8 +90,8 @@ impl Monitor {
                 if !state.paused && !state.stop {
                     let mut sum = 0.0;
                     let mut peak = 0f32;
-                    for pair in chunk.chunks_exact(2) {
-                        let v = i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.;
+                    for pair in chunk.as_chunks::<2>().0 {
+                        let v = i16::from_le_bytes(*pair) as f32 / 32768.;
                         peak = peak.max(v.abs());
                         sum += v * v;
                     }

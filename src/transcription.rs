@@ -91,8 +91,10 @@ fn windows(
         }
         ensure!(bytes.len() % 2 == 0, "PCM terpotong");
         let samples = bytes
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b) as f32 / 32768.)
             .collect();
         send(offset, samples)?;
         offset += seconds;
@@ -217,7 +219,7 @@ impl Live {
 
 #[test]
 fn pcm_windows_and_tail() -> Result<()> {
-    let data = vec![0, 128].repeat(RATE + 4000);
+    let data = [0, 128].repeat(RATE + 4000);
     let mut sizes = Vec::new();
     windows(&data[..], 1, |t, s| {
         assert_eq!(s[0], -1.);

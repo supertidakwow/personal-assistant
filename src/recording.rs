@@ -244,8 +244,10 @@ fn mix_and_decode() -> Result<()> {
     assert!(audio.status.success());
     let samples: Vec<_> = audio
         .stdout
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f64)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b) as f64)
         .collect();
     assert!(samples.len() > 6000);
     for hz in [440., 880.] {
