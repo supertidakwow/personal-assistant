@@ -1,3 +1,4 @@
+use crate::status::{Level, Reply};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use std::{
@@ -155,10 +156,11 @@ impl Recording {
         }
     }
 
-    pub fn stop(mut self) -> Result<String> {
+    pub fn stop(mut self) -> Result<Reply> {
         self.finish()?;
         #[cfg(windows)]
         self.overlay.take();
+        let mut level = Level::Success;
         let mut info = format!("Rekaman tersimpan di {}", self.path.display());
         if let Some(live) = self.live.take() {
             match live.finish() {
@@ -166,10 +168,13 @@ impl Recording {
                     " · Transkrip {}",
                     self.path.with_extension("txt").display()
                 )),
-                Err(err) => info.push_str(&format!(" · Whisper gagal: {err:#}")),
+                Err(err) => {
+                    level = Level::Warning;
+                    info.push_str(&format!(" · Whisper gagal: {err:#}"));
+                }
             }
         }
-        Ok(info)
+        Ok(Reply::new(level, info))
     }
 }
 

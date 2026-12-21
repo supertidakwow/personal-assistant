@@ -1,3 +1,4 @@
+use crate::status::{Level, Reply, colors_enabled};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
@@ -51,24 +52,33 @@ async fn invoke(name: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-pub async fn command(args: &str) -> Result<String> {
+pub async fn command(args: &str) -> Result<Reply> {
     let name = action(args)?;
     if !cfg!(windows) {
         if name == "status" {
-            return Ok("Installer latar tersedia di Windows. Di Linux jalankan cargo run --locked --bin peron-worker.".into());
+            return Ok(Reply::new(
+                Level::Info,
+                "Installer latar tersedia di Windows. Di Linux jalankan cargo run --locked --bin peron-worker.",
+            ));
         }
         bail!("Pengelolaan layanan otomatis memerlukan Windows.");
     }
     let mut reply = invoke(name).await?;
+    let mut level = if name == "status" {
+        Level::Info
+    } else {
+        Level::Success
+    };
     if matches!(name, "install" | "uninstall") {
         if let Err(err) = folder().and_then(|dir| remember(&dir)) {
+            level = Level::Warning;
             reply.push_str(&format!("\nPilihan setup gagal disimpan. {err}"));
         }
     }
     if args.trim().is_empty() {
         reply.push_str(&format!("\n{HELP}"));
     }
-    Ok(reply)
+    Ok(Reply::new(level, reply))
 }
 
 fn choose(dir: &Path, mut input: impl BufRead, mut output: impl Write) -> Result<bool> {
@@ -96,19 +106,27 @@ fn choose(dir: &Path, mut input: impl BufRead, mut output: impl Write) -> Result
                 remember(dir)?;
                 return Ok(false);
             }
-            _ => writeln!(output, "Ketik y atau n.")?,
+            _ => writeln!(
+                output,
+                "{}",
+                Level::Warning.format("Ketik y atau n.", colors_enabled())
+            )?,
         }
     }
 }
 
-pub async fn setup() -> Result<Option<String>> {
+pub async fn setup() -> Result<Option<Reply>> {
     if !cfg!(windows) || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Ok(None);
     }
     if !choose(&folder()?, io::stdin().lock(), io::stdout().lock())? {
         return Ok(None);
     }
-    println!("Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit.");
+    Reply::new(
+        Level::Info,
+        "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit.",
+    )
+    .print();
     Ok(Some(command("install").await?))
 }
 

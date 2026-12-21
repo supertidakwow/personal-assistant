@@ -1,3 +1,4 @@
+use crate::status::{Level, Reply};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -145,7 +146,7 @@ pub fn file(path: &Path) -> Result<String> {
 }
 
 pub struct Live {
-    pub lines: mpsc::Receiver<String>,
+    pub lines: mpsc::Receiver<Reply>,
     worker: thread::JoinHandle<Result<()>>,
 }
 impl Live {
@@ -167,15 +168,18 @@ impl Live {
         thread::spawn(move || {
             let result = windows(&mut input, 5, |t, s| {
                 if let Err(mpsc::TrySendError::Full(_)) = audio.try_send((t, s)) {
-                    let _ = notices.send(line(
-                        t,
-                        "Whisper tertinggal. Bagian ini hanya tersimpan di audio.",
+                    let _ = notices.send(Reply::new(
+                        Level::Warning,
+                        line(
+                            t,
+                            "Whisper tertinggal. Bagian ini hanya tersimpan di audio.",
+                        ),
                     ));
                 }
                 Ok(())
             });
             if let Err(err) = result {
-                let _ = notices.send(err.to_string());
+                let _ = notices.send(Reply::new(Level::Error, err.to_string()));
             }
         });
         let worker = thread::spawn(move || {
@@ -189,13 +193,16 @@ impl Live {
                     }
                     let text = line(t, &words);
                     writeln!(out, "{text}")?;
-                    let _ = tx.send(text);
+                    let _ = tx.send(Reply::plain(text));
                 }
                 Ok(())
             };
             let result = run();
             if let Err(err) = &result {
-                let _ = tx.send(format!("Whisper berhenti, audio tetap direkam. {err:#}"));
+                let _ = tx.send(Reply::new(
+                    Level::Warning,
+                    format!("Whisper berhenti, audio tetap direkam. {err:#}"),
+                ));
             }
             result
         });
@@ -231,7 +238,11 @@ fn captions_match_saved_transcript() -> Result<()> {
     let live = Live::with_decoder(pcm, path.clone(), || {
         Ok(|s: &[f32]| Ok(format!("{} detik", s.len() / RATE)))
     });
-    let lines = live.lines.iter().collect::<Vec<_>>();
+    let lines = live
+        .lines
+        .iter()
+        .map(|reply| reply.text)
+        .collect::<Vec<_>>();
     live.finish()?;
     assert_eq!(lines, ["[00:00] 5 detik", "[00:05] 1 detik"]);
     assert_eq!(std::fs::read_to_string(path)?, lines.join("\n") + "\n");

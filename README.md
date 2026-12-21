@@ -48,6 +48,13 @@ dapat dikirim ke sana. Jangan menyimpan rahasia di profil.
 
 ## Dashboard
 
+Dashboard dan perintah sekali jalan menandai pesan sistem dengan label
+`ERROR` (merah), `WARNING` (kuning), `INFO` (sian), atau `SUCCESS` (hijau).
+Jawaban AI dan teks rapat ditampilkan terpisah dari status sistem.
+Gunakan `$env:NO_COLOR = "1"` di PowerShell untuk menonaktifkan warna.
+Jika stdout dialihkan, `/list`, `/remind`, dan `/delete` tetap menghasilkan
+JSON tanpa dekorasi. Kesalahan perintah sekali jalan dikirim ke stderr.
+
 - Enter mengirim pesan. Page Up/Down menggulir, Ctrl-L membersihkan percakapan saat idle, Ctrl-Q atau Ctrl-C keluar.
 - Panel samping muncul mulai lebar 70 kolom. Peron menyimpan dua pasang pesan terakhir selama sesi. Jumlah token mengikuti laporan provider.
 - `/remind 14:30 Minum air`, `/list`, dan `/delete 14:30` berjalan tanpa model. Penghapusan mencakup semua pesan pada jam itu.

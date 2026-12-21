@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 pub async fn dashboard(cfg: Config) -> Result<()> {
     let notice = background::setup().await.unwrap_or_else(|err| {
-        Some(format!(
-            "Setup latar gagal. {err:#}\nCoba lagi dengan /background install."
+        Some(Reply::new(
+            Level::Error,
+            format!("Setup latar gagal. {err:#}\nCoba lagi dengan /background install."),
         ))
     });
     let mut term = ratatui::init();
@@ -22,13 +23,15 @@ pub async fn dashboard(cfg: Config) -> Result<()> {
 async fn interact(
     term: &mut ratatui::DefaultTerminal,
     cfg: Config,
-    notice: Option<String>,
+    notice: Option<Reply>,
 ) -> Result<()> {
     let mut store = reminders::Store::open()?;
-    let mut log = vec![Line::from("Peron   Ketik /help untuk bantuan.".cyan())];
-    if let Some(text) = notice {
-        log.extend(text.lines().map(|s| Line::from(s.to_owned().yellow())));
+    let color = status::colors_enabled();
+    let mut log = Level::Info.lines("Peron   Ketik /help untuk bantuan.");
+    if let Some(reply) = notice {
+        log.extend(reply.level.unwrap_or(Level::Info).lines(&reply.text));
     }
+    let mut rail_error = None;
     let mut input = String::new();
     let mut history = Vec::new();
     let mut tokens = 0;
@@ -37,22 +40,26 @@ async fn interact(
     let mut rail = String::new();
     let mut tick = None;
     let mut recording: Option<Recording> = None;
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Result<(String, u64)>)>(1);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Result<(Reply, u64)>)>(1);
     let start = Instant::now();
     loop {
         if let Some(rec) = recording.as_mut() {
             if let Some(live) = &rec.live {
-                for text in live.lines.try_iter() {
+                for reply in live.lines.try_iter() {
                     #[cfg(windows)]
                     if let Some(overlay) = &rec.overlay {
-                        overlay.caption(&text);
+                        overlay.caption(&reply.text);
                     }
-                    log.push(Line::from(text.light_blue()));
+                    if let Some(level) = reply.level {
+                        log.extend(level.lines(&reply.text));
+                    } else {
+                        log.push(Line::from(reply.text.light_blue()));
+                    }
                 }
             }
             if let Err(e) = rec.poll() {
                 recording = None;
-                log.push(Line::from(e.to_string().red()));
+                log.extend(Level::Error.lines(&format!("{e:#}")));
                 scroll = 0;
             }
         }
@@ -61,14 +68,22 @@ async fn interact(
             tick = Some(now.timestamp());
             let alerts = store.deliver(now.naive_local(), false, |due| {
                 for r in due {
-                    log.push(Line::from(format!("⏰ {}", r.message).yellow()));
+                    log.extend(Level::Info.lines(&format!("Pengingat {}  {}", r.time, r.message)));
                     scroll = 0;
                 }
                 Ok(())
             });
             match alerts.and_then(|_| store.pending()) {
-                Err(err) => rail = format!("Pengingat: {err}"),
+                Err(err) => {
+                    let text = format!("Pengingat: {err}");
+                    if rail_error.as_ref() != Some(&text) {
+                        log.extend(Level::Error.lines(&text));
+                        rail_error = Some(text);
+                    }
+                    rail = "Pengingat tidak tersedia".into();
+                }
                 Ok(items) => {
+                    rail_error = None;
                     rail = format!(
                         "{}\n\n{}\n{}\n{tokens} token\n\nPengingat\n",
                         now.format("%H:%M:%S"),
@@ -84,16 +99,21 @@ async fn interact(
         if let Ok((question, result)) = rx.try_recv() {
             busy = false;
             match result {
-                Ok((text, usage)) => {
+                Ok((reply, usage)) => {
+                    let text = reply.text;
                     tokens += usage;
                     if !question.starts_with('/') {
                         history.extend([Message::user(question), Message::assistant(&text)]);
                         history.drain(..history.len().saturating_sub(4));
                     }
-                    log.push(Line::from("Peron".cyan().bold()));
-                    log.extend(text.lines().map(|s| Line::from(s.to_owned())));
+                    if let Some(level) = reply.level {
+                        log.extend(level.lines(&text));
+                    } else {
+                        log.push(Line::from("Peron".cyan().bold()));
+                        log.extend(text.lines().map(|s| Line::from(s.to_owned())));
+                    }
                 }
-                Err(e) => log.push(Line::from(format!("{e:#}").red())),
+                Err(e) => log.extend(Level::Error.lines(&format!("{e:#}"))),
             }
             scroll = 0;
         }
@@ -142,6 +162,12 @@ async fn interact(
             if bottom.width > 2 && bottom.height > 2 {
                 frame.set_cursor_position((bottom.x + x + 1, bottom.y + 1));
             }
+            if !color {
+                for cell in &mut frame.buffer_mut().content {
+                    cell.fg = Color::Reset;
+                    cell.bg = Color::Reset;
+                }
+            }
         })?;
         if !event::poll(Duration::from_millis(100))? {
             continue;
@@ -173,37 +199,36 @@ async fn interact(
             }
             KeyCode::Enter if matches!(input.trim(), "/record" | "/stop") => {
                 let result = match input.trim() {
-                    "/record" if recording.is_some() => Ok("Rekaman sedang aktif.".to_string()),
+                    "/record" if recording.is_some() => Ok(Reply::new(Level::Warning,"Rekaman sedang aktif.")),
                     "/record" => Recording::start().map(|mut rec| {
                         let overlay = rec.open_overlay();
                         recording = Some(rec);
                         match overlay {
-                            Ok(()) => "Perekam dimulai. Ketik /stop untuk menyimpan.".into(),
-                            Err(e) => format!(
+                            Ok(()) => Reply::new(Level::Success,"Perekam dimulai. Ketik /stop untuk menyimpan."),
+                            Err(e) => Reply::new(Level::Warning,format!(
                                 "Rekaman aktif tanpa overlay ({e}). Ketik /stop untuk menyimpan."
-                            ),
+                            )),
                         }
                     }),
                     _ => match recording.take() {
                         Some(rec) => rec.stop(),
-                        None => Ok("Tidak ada rekaman aktif.".into()),
+                        None => Ok(Reply::new(Level::Warning, "Tidak ada rekaman aktif.")),
                     },
                 };
                 input.clear();
                 scroll = 0;
-                log.push(Line::from(match result {
-                    Ok(text) => text.yellow(),
-                    Err(e) => format!("{e:#}").red(),
-                }));
+                log.extend(match result {
+                    Ok(reply) => reply.level.unwrap_or(Level::Info).lines(&reply.text),
+                    Err(e) => Level::Error.lines(&format!("{e:#}")),
+                });
             }
             KeyCode::Enter if !busy && !input.trim().is_empty() => {
                 let question = input.trim().to_owned();
                 input.clear();
                 log.push(Line::from(format!("Anda   {question}").green()));
                 if question == "/background install" {
-                    log.push(Line::from(
-                        "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit."
-                            .yellow(),
+                    log.extend(Level::Info.lines(
+                        "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit.",
                     ));
                 }
                 busy = true;

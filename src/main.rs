@@ -1,3 +1,6 @@
+mod status;
+use status::{Level, Reply};
+use std::io::IsTerminal;
 mod background;
 #[cfg(windows)]
 mod overlay;
@@ -68,31 +71,74 @@ fn save_profile(text: &str) -> Result<()> {
     Ok(())
 }
 
-async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(String, u64)> {
+async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(Reply, u64)> {
     let (command, args) = input.split_once(' ').unwrap_or((&input, ""));
     if command == "/background" {
         return Ok((background::command(args).await?, 0));
     }
-    match command{
- "/transcribe"=> {
- let path=std::path::PathBuf::from(args.trim().trim_matches('"'));
- let text=tokio::task::spawn_blocking(move||transcription::file(&path)).await??;
- return Ok((text,0))
- },
- "/profile" if args.is_empty()=>return Ok((format!("Profil: {}",profile()?),0)),
- "/profile"=>{save_profile(args)?;return Ok(("Profil disimpan.".into(),0))},
- "/list"|"/delete"|"/remind"=>{
- let action=match command{
- "/list"=>Action::List,
- "/delete"=>Action::Remove(args),
- _=>{let (t,m)=args.split_once(' ').context("/remind HH:MM pesan")?;Action::Set(t,m)}
- };
- return Ok((serde_json::to_string_pretty(&run(action)?)?,0))
- },
- "/record" | "/stop"=>anyhow::bail!("Gunakan perintah rekaman di dashboard"),
- "/help"=>return Ok(("/profile [teks] · /background · /list · /remind HH:MM pesan · /delete HH:MM · /transcribe FILE · /record dan /stop di dashboard · Ctrl-L bersihkan · Ctrl-Q keluar".into(),0)),
- _=>()
- }
+    match command {
+        "/transcribe" => {
+            let path = std::path::PathBuf::from(args.trim().trim_matches('"'));
+            let text = tokio::task::spawn_blocking(move || transcription::file(&path)).await??;
+            return Ok((
+                Reply::new(Level::Success, format!("Transkrip tersimpan di {text}")),
+                0,
+            ));
+        }
+        "/profile" if args.is_empty() => {
+            return Ok((
+                Reply::new(Level::Info, format!("Profil: {}", profile()?)),
+                0,
+            ));
+        }
+        "/profile" => {
+            save_profile(args)?;
+            return Ok((Reply::new(Level::Success, "Profil disimpan."), 0));
+        }
+        "/list" | "/delete" | "/remind" => {
+            let action = match command {
+                "/list" => Action::List,
+                "/delete" => Action::Remove(args),
+                _ => {
+                    let (t, m) = args.split_once(' ').context("/remind HH:MM pesan")?;
+                    Action::Set(t, m)
+                }
+            };
+            let items = run(action)?;
+            let (level, title) = match command {
+                "/list" if items.is_empty() => (Level::Info, "Belum ada pengingat."),
+                "/list" => (Level::Info, "Pengingat aktif"),
+                "/delete" if items.is_empty() => {
+                    (Level::Warning, "Tidak ada pengingat pada jam itu.")
+                }
+                "/delete" => (Level::Success, "Pengingat dihapus"),
+                _ => (Level::Success, "Pengingat disimpan"),
+            };
+            let mut reply = Reply::new(level, title);
+            for r in &items {
+                reply.text.push_str(&format!("\n{}  {}", r.time, r.message));
+            }
+            reply.raw = Some(serde_json::to_string_pretty(&items)?);
+            return Ok((reply, 0));
+        }
+        "/record" | "/stop" => anyhow::bail!("Gunakan perintah rekaman di dashboard"),
+        "/help" => {
+            return Ok((
+                Reply::new(
+                    Level::Info,
+                    concat!(
+                        "Perintah Peron\n",
+                        "/profile [teks] · /background\n",
+                        "/list · /remind HH:MM pesan · /delete HH:MM\n",
+                        "/transcribe FILE · /record dan /stop di dashboard\n",
+                        "Ctrl-L bersihkan · Ctrl-Q keluar"
+                    ),
+                ),
+                0,
+            ));
+        }
+        _ => (),
+    }
     let lower = input.to_lowercase();
     let edit = [
         "update profil",
@@ -163,15 +209,31 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(S
     ensure!(!text.is_empty(), "Respons model kosong");
     let reply = if edit {
         save_profile(text)?;
-        "Profil diperbarui.".to_string()
+        Reply::new(Level::Success, "Profil diperbarui.")
     } else {
-        text.to_string()
+        Reply::plain(text)
     };
     Ok((reply, response.total_usage.total_tokens))
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    match start().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!(
+                "{}",
+                Level::Error.format(
+                    &format!("{err:#}"),
+                    std::io::stderr().is_terminal() && status::colors_enabled()
+                )
+            );
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn start() -> Result<()> {
     if let Err(e) = dotenvy::dotenv() {
         if !e.not_found() {
             return Err(e.into());
@@ -182,7 +244,7 @@ async fn main() -> Result<()> {
     if input.is_empty() {
         ui::dashboard(config).await
     } else {
-        println!("{}", ask(config, input, vec![]).await?.0);
+        ask(config, input, vec![]).await?.0.print();
         Ok(())
     }
 }
