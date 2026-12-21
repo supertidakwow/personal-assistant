@@ -1,7 +1,7 @@
 #[cfg(windows)]
 mod overlay;
 mod recording;
-mod reminders;
+use peron::reminders;
 mod tools;
 mod transcription;
 mod ui;

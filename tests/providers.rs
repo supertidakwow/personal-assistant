@@ -49,10 +49,15 @@ async fn exercise(api: bool) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, b"OK\n");
-    let stored: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("reminder/reminders.json")).unwrap())
-            .unwrap();
-    assert_eq!(stored, json!([{"time":"14:30","message":"demo"}]));
+    let db = rusqlite::Connection::open(dir.path().join("reminder/peron.sqlite3")).unwrap();
+    let stored = db
+        .query_row(
+            "SELECT substr(due,12),message FROM reminders WHERE delivered IS NULL",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("14:30".into(), "demo".into()));
 }
 #[tokio::test]
 async fn ollama() {

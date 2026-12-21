@@ -15,6 +15,7 @@ pub async fn dashboard(cfg: Config) -> Result<()> {
 }
 
 async fn interact(term: &mut ratatui::DefaultTerminal, cfg: Config) -> Result<()> {
+    let mut store = reminders::Store::open()?;
     let mut log = vec![Line::from("Peron   Ketik /help untuk bantuan.".cyan())];
     let mut input = String::new();
     let mut history = Vec::new();
@@ -46,26 +47,25 @@ async fn interact(term: &mut ratatui::DefaultTerminal, cfg: Config) -> Result<()
         let now = Local::now();
         if tick != Some(now.timestamp()) {
             tick = Some(now.timestamp());
-            let time = now.format("%H:%M").to_string();
-            match run(Action::Remove(&time)) {
-                Ok(due) => {
-                    for r in due {
-                        let msg = format!("⏰ {}", r.message);
-                        log.push(Line::from(msg.yellow()));
-                        scroll = 0;
-                    }
+            let alerts = store.deliver(now.naive_local(), false, |due| {
+                for r in due {
+                    log.push(Line::from(format!("⏰ {}", r.message).yellow()));
+                    scroll = 0;
                 }
-                Err(e) => rail = format!("Pengingat: {e}"),
-            }
-            if let Ok(items) = run(Action::List) {
-                rail = format!(
-                    "{}\n\n{}\n{}\n{tokens} token\n\nPengingat\n",
-                    now.format("%H:%M:%S"),
-                    cfg.provider,
-                    cfg.model
-                );
-                for r in items {
-                    rail.push_str(&format!("{} {}\n", r.time, r.message));
+                Ok(())
+            });
+            match alerts.and_then(|_| store.pending()) {
+                Err(err) => rail = format!("Pengingat: {err}"),
+                Ok(items) => {
+                    rail = format!(
+                        "{}\n\n{}\n{}\n{tokens} token\n\nPengingat\n",
+                        now.format("%H:%M:%S"),
+                        cfg.provider,
+                        cfg.model
+                    );
+                    for r in items {
+                        rail.push_str(&format!("{} {}\n", r.time, r.message));
+                    }
                 }
             }
         }

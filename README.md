@@ -51,7 +51,7 @@ dapat dikirim ke sana. Jangan menyimpan rahasia di profil.
 - Enter mengirim pesan. Page Up/Down menggulir, Ctrl-L membersihkan percakapan saat idle, Ctrl-Q atau Ctrl-C keluar.
 - Panel samping muncul mulai lebar 70 kolom. Peron menyimpan dua pasang pesan terakhir selama sesi. Jumlah token mengikuti laporan provider.
 - `/remind 14:30 Minum air`, `/list`, dan `/delete 14:30` berjalan tanpa model. Penghapusan mencakup semua pesan pada jam itu.
-- Pengingat sekali pakai disimpan di `reminder/reminders.json`. Biarkan satu dashboard aktif pada menit tujuan. Jam mengikuti waktu lokal sistem. Tidak ada proses latar setelah keluar.
+- Pengingat sekali pakai disimpan di SQLite. Aktifkan proses latar Windows di bawah untuk menerima notifikasi setelah dashboard ditutup.
 - `/profile` membaca profil. `/profile Saya suka jawaban pendek` mengganti seluruh isi. Untuk menyunting dengan model, awali pesan dengan “ubah profil” atau “update my profile”. Salinan sebelumnya disimpan di `profile.md.bak`.
 
 Selain tiga alat pengingat, model dapat mencari web lewat Bing, membaca
@@ -62,8 +62,60 @@ di port 443, tanpa pengalihan, maksimal 2 MB. Periksa hasil tindakan model
 dengan `/list` terutama setelah membaca konten eksternal.
 
 Tes integrasi menjalankan kedua protokol dengan server simulasi lokal,
-termasuk pemanggilan alat dan penyimpanan JSON. Tes tidak memakai kunci
+termasuk pemanggilan alat dan penyimpanan SQLite. Tes tidak memakai kunci
 asli, model lokal, atau layanan web eksternal.
+
+## SQLite dan layanan pengingat Windows
+
+Jalankan Peron dari folder proyek. Database lokal `reminder/peron.sqlite3`
+menyimpan pengingat dan waktu pengirimannya. SQLite sudah disertakan lewat
+`rusqlite`. Saat database pertama kali dibuat, Peron mengimpor
+`reminder/reminders.json` satu kali dan mempertahankan berkas aslinya.
+Jika ada data tidak valid, perbaiki JSON lalu coba lagi. Seluruh impor
+dibatalkan jika salah satu entri tidak valid.
+
+`/remind 14:30 Rapat tim` memilih pukul 14.30 waktu lokal hari ini atau
+besok jika jamnya sudah lewat. Pengingat untuk menit sekarang langsung
+jatuh tempo. Setelah komputer tertidur atau mati, pengingat yang terlewat
+dikirim saat proses latar atau dashboard kembali berjalan.
+
+### Instalasi dari PowerShell
+
+Setelah menyiapkan alat build Rust di atas, buka PowerShell di folder
+proyek menggunakan akun Windows yang biasa dipakai.
+
+```powershell
+.\scripts\peron-service.ps1 install
+.\scripts\peron-service.ps1 status
+```
+
+Installer membangun `peron-worker.exe` versi release, memeriksa database,
+menyalin executable ke `%LOCALAPPDATA%\Peron`, dan mendaftarkan tugas
+`Peron-Reminders-<SID>` di Windows Task Scheduler. Tugas langsung berjalan
+dan otomatis dimulai lagi saat pengguna login. Status yang diharapkan
+adalah `Running`. Ulangi instalasi setelah memperbarui aplikasi atau
+memindahkan folder proyek. Setiap akun memiliki satu tugas Peron.
+
+Proses berjalan di sesi pengguna dengan hak biasa selama login agar bisa
+menampilkan kotak pengingat Windows selama 60 detik. Saat logout, pengingat
+menunggu login berikutnya. Hanya pengingat yang berjalan di latar.
+Mikrofon, rekaman rapat, Whisper, dan model AI tetap nonaktif di proses ini.
+
+Untuk menguji, buat pengingat satu menit ke depan, tutup dashboard dengan
+Ctrl-Q, lalu tunggu notifikasi. Selama proses latar aktif, dashboard tidak
+mengirim ulang notifikasi yang sama. Jika proses berhenti, dashboard aktif
+mengambil alih setelah sekitar 15 detik.
+
+```powershell
+.\scripts\peron-service.ps1 stop
+.\scripts\peron-service.ps1 start
+.\scripts\peron-service.ps1 uninstall
+```
+
+`stop` berlaku sampai tugas dimulai kembali atau pengguna login lagi.
+`uninstall` menghapus tugas dan executable latar, sementara database tetap
+tersimpan. Di Linux, gunakan `cargo run --locked --bin peron-worker` untuk
+menguji proses latar dengan keluaran terminal.
 
 ## Rekam audio Zoom di Windows
 
