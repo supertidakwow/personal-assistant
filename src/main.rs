@@ -1,3 +1,4 @@
+mod editor;
 mod monitor;
 mod status;
 use status::{Level, Reply};

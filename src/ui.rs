@@ -15,7 +15,9 @@ pub async fn dashboard(cfg: Config) -> Result<()> {
         ))
     });
     let mut term = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
     let result = interact(&mut term, cfg, notice).await;
+    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
     result
 }
@@ -32,7 +34,7 @@ async fn interact(
         log.extend(reply.level.unwrap_or(Level::Info).lines(&reply.text));
     }
     let mut rail_error = None;
-    let mut input = String::new();
+    let mut input = editor::Editor::default();
     let mut history = Vec::new();
     let mut tokens = 0;
     let mut busy = false;
@@ -97,15 +99,7 @@ async fn interact(
                 }
                 Ok(items) => {
                     rail_error = None;
-                    rail = format!(
-                        "{}\n\n{}\n{}\n{tokens} token\n\nPengingat\n",
-                        now.format("%H:%M:%S"),
-                        cfg.provider,
-                        cfg.model
-                    );
-                    for r in items {
-                        rail.push_str(&format!("{} {}\n", r.time, r.message));
-                    }
+                    rail = format!("{} pengingat", items.len());
                 }
             }
         }
@@ -130,69 +124,50 @@ async fn interact(
             }
             scroll = 0;
         }
+        let activity = if busy {
+            format!(
+                " {} Memproses ",
+                ["⠋", "⠙", "⠹", "⠸"][(start.elapsed().as_millis() / 120 % 4) as usize]
+            )
+        } else {
+            String::new()
+        };
+        let rec = recording
+            .as_ref()
+            .map(|r| {
+                let snap = r.monitor.snapshot();
+                format!(
+                    "{} {}  ",
+                    if snap.paused { "JEDA" } else { "REC" },
+                    snap.clock()
+                )
+            })
+            .unwrap_or_default();
+        let status = format!(
+            " {rec}{} · {}  │  {tokens} token  │  {rail}",
+            cfg.provider, cfg.model
+        );
         term.draw(|frame| {
-            let [top, bottom] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(frame.area());
-            let [chat, side] = Layout::horizontal([
-                Constraint::Min(1),
-                Constraint::Length(if top.width >= 70 { 25 } else { 0 }),
-            ])
-            .areas(top);
-            let para = Paragraph::new(log.clone()).wrap(Wrap { trim: false });
-            let offset = para
-                .line_count(chat.width)
-                .saturating_sub(chat.height as usize) as u16;
-            frame.render_widget(para.scroll((offset.saturating_sub(scroll), 0)), chat);
-            if side.width > 0 {
-                frame.render_widget(
-                    Paragraph::new(rail.as_str())
-                        .wrap(Wrap { trim: true })
-                        .block(Block::bordered().title(" Peron "))
-                        .dark_gray(),
-                    side,
-                );
+            View {
+                log: &log,
+                input: &input,
+                status,
+                activity,
+                scroll,
+                color,
             }
-            let title = if busy {
-                ["· Berpikir", "·· Berpikir", "··· Berpikir"]
-                    [(start.elapsed().as_millis() / 300 % 3) as usize]
-            } else {
-                " Pesan "
-            };
-            let title = if let Some(rec) = &recording {
-                let state = rec.monitor.snapshot();
-                if state.paused {
-                    format!(" JEDA {} · /resume · /stop ", state.clock())
-                        .yellow()
-                        .bold()
-                } else {
-                    format!(" REC {} · /pause · /stop · {title}", state.clock())
-                        .red()
-                        .bold()
-                }
-            } else {
-                title.cyan()
-            };
-            let bar = Paragraph::new(input.as_str())
-                .block(Block::bordered().title(title))
-                .cyan();
-            let width = Line::from(input.as_str()).width() as u16;
-            let x = width.min(bottom.width.saturating_sub(3));
-            frame.render_widget(bar.scroll((0, width - x)), bottom);
-            if bottom.width > 2 && bottom.height > 2 {
-                frame.set_cursor_position((bottom.x + x + 1, bottom.y + 1));
-            }
-            if !color {
-                for cell in &mut frame.buffer_mut().content {
-                    cell.fg = Color::Reset;
-                    cell.bg = Color::Reset;
-                }
-            }
+            .draw(frame)
         })?;
         if !event::poll(Duration::from_millis(100))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Paste(s) => {
+                input.insert(&s);
+                continue;
+            }
+            Event::Key(k) => k,
+            _ => continue,
         };
         if key.kind == KeyEventKind::Release {
             continue;
@@ -212,25 +187,24 @@ async fn interact(
             }
             KeyCode::PageUp => scroll = scroll.saturating_add(8),
             KeyCode::PageDown => scroll = scroll.saturating_sub(8),
-            KeyCode::Char(c) if !ctrl => input.push(c),
-            KeyCode::Backspace => {
-                input.pop();
-            }
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => input.edit(key),
             KeyCode::Enter
-                if matches!(input.trim(), "/record" | "/pause" | "/resume" | "/stop") =>
+                if matches!(
+                    input.text.trim(),
+                    "/record" | "/pause" | "/resume" | "/stop"
+                ) =>
             {
-                let result = control_recording(&mut recording, input.trim());
-                input.clear();
+                let result = control_recording(&mut recording, &input.submit());
                 scroll = 0;
                 log.extend(match result {
                     Ok(reply) => reply.level.unwrap_or(Level::Info).lines(&reply.text),
                     Err(e) => Level::Error.lines(&format!("{e:#}")),
                 });
             }
-            KeyCode::Enter if !busy && !input.trim().is_empty() => {
-                let question = input.trim().to_owned();
-                input.clear();
-                log.push(Line::from(format!("Anda   {question}").green()));
+            KeyCode::Enter if !busy && !input.text.trim().is_empty() => {
+                let question = input.submit();
+                log.push(Line::from("Anda".green().bold()));
+                log.extend(question.lines().map(|s| Line::raw(s.to_string())));
                 if question == "/background install" {
                     log.extend(Level::Info.lines(
                         "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit.",
@@ -244,7 +218,7 @@ async fn interact(
                     let _ = tx.send((question, result)).await;
                 });
             }
-            _ => (),
+            _ => input.edit(key),
         }
     }
 }
@@ -284,5 +258,104 @@ fn control_recording(recording: &mut Option<Recording>, command: &str) -> Result
             Ok(Reply::new(Level::Info, text))
         }
         _ => anyhow::bail!("Perintah rekaman tidak dikenal"),
+    }
+}
+struct View<'a> {
+    log: &'a [Line<'static>],
+    input: &'a editor::Editor,
+    status: String,
+    activity: String,
+    scroll: u16,
+    color: bool,
+}
+
+impl View<'_> {
+    fn draw(self, frame: &mut Frame) {
+        let area = frame.area();
+        if area.width < 5 || area.height < 4 {
+            return;
+        }
+        let (rows, x, y) = self.input.rows((area.width - 3) as usize);
+        let lines = rows.len().min(6).min((area.height - 3) as usize);
+        let first = (y + 1).saturating_sub(lines);
+        let [top, chat, bar, footer] = Layout::vertical([
+            Constraint::Length(u16::from(area.height > 7)),
+            Constraint::Min(1),
+            Constraint::Length(lines as u16 + 1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        frame.render_widget(
+            Line::from(vec![
+                "  PERON  ".cyan().bold(),
+                concat!("v", env!("CARGO_PKG_VERSION")).dark_gray(),
+                "    / perintah   ↑↓ riwayat   Ctrl+Q keluar".dark_gray(),
+            ]),
+            top,
+        );
+        let para = Paragraph::new(self.log.to_vec()).wrap(Wrap { trim: false });
+        let offset = para
+            .line_count(chat.width)
+            .saturating_sub(chat.height as usize)
+            .min(u16::MAX as usize) as u16;
+        frame.render_widget(para.scroll((offset.saturating_sub(self.scroll), 0)), chat);
+        let content: Vec<_> = rows
+            .iter()
+            .skip(first)
+            .take(lines)
+            .enumerate()
+            .map(|(i, s)| {
+                let prefix = if first + i == 0 { "❯ " } else { "  " };
+                Line::from(vec![
+                    prefix.cyan().bold(),
+                    if self.input.text.is_empty() {
+                        "Tanyakan sesuatu ke Peron…".dark_gray()
+                    } else {
+                        Span::raw(s.as_str())
+                    },
+                ])
+            })
+            .collect();
+        let block = Block::new()
+            .borders(ratatui::widgets::Borders::TOP)
+            .border_style(Style::new().cyan())
+            .title(self.activity.cyan().bold());
+        frame.render_widget(Paragraph::new(content).block(block), bar);
+        frame.render_widget(Line::from(self.status).cyan(), footer);
+        frame.set_cursor_position((bar.x + 2 + x as u16, bar.y + 1 + (y - first) as u16));
+        if !self.color {
+            for cell in &mut frame.buffer_mut().content {
+                cell.fg = Color::Reset;
+                cell.bg = Color::Reset;
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_layout() {
+    for (w, h) in [(18, 5), (52, 14), (110, 32)] {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        let mut input = editor::Editor::default();
+        input.insert("halo\n世界");
+        term.draw(|f| {
+            View {
+                log: &[],
+                input: &input,
+                status: "ollama".into(),
+                activity: String::new(),
+                scroll: 0,
+                color: false,
+            }
+            .draw(f)
+        })
+        .unwrap();
+        assert!(
+            term.backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|c| c.symbol() == "界")
+        );
     }
 }
