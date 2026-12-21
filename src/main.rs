@@ -1,3 +1,4 @@
+mod monitor;
 mod status;
 use status::{Level, Reply};
 use std::io::IsTerminal;
@@ -121,7 +122,9 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
             reply.raw = Some(serde_json::to_string_pretty(&items)?);
             return Ok((reply, 0));
         }
-        "/record" | "/stop" => anyhow::bail!("Gunakan perintah rekaman di dashboard"),
+        "/record" | "/pause" | "/resume" | "/stop" => {
+            anyhow::bail!("Gunakan perintah rekaman di dashboard")
+        }
         "/help" => {
             return Ok((
                 Reply::new(
@@ -130,7 +133,7 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
                         "Perintah Peron\n",
                         "/profile [teks] · /background\n",
                         "/list · /remind HH:MM pesan · /delete HH:MM\n",
-                        "/transcribe FILE · /record dan /stop di dashboard\n",
+                        "/transcribe FILE · /record · /pause · /resume · /stop di dashboard\n",
                         "Ctrl-L bersihkan · Ctrl-Q keluar"
                     ),
                 ),

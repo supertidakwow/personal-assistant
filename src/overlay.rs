@@ -1,11 +1,12 @@
 //! A recording owns the sender. Dropping it closes the non-activating window.
+use crate::monitor::Monitor;
 use std::{
     cell::RefCell,
     io,
     ptr::{null, null_mut},
     sync::{OnceLock, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows_sys::{
     Win32::{
@@ -18,7 +19,7 @@ use windows_sys::{
 pub struct Overlay(mpsc::Sender<String>);
 
 impl Overlay {
-    pub fn open(start: Instant, live: bool) -> io::Result<Self> {
+    pub fn open(monitor: Monitor, live: bool) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (ready, wait) = mpsc::sync_channel(1);
         thread::Builder::new()
@@ -31,7 +32,7 @@ impl Overlay {
                 };
                 PANEL.with_borrow_mut(|state| {
                     *state = Some(Panel {
-                        start,
+                        monitor: monitor.clone(),
                         caption: caption.into(),
                     })
                 });
@@ -46,7 +47,7 @@ impl Overlay {
                     };
                     let _ = ready.send(Ok(()));
                     let mut msg = MSG::default();
-                    let mut prev = 0;
+                    let mut prev = monitor.snapshot();
                     loop {
                         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                             TranslateMessage(&msg);
@@ -64,7 +65,7 @@ impl Overlay {
                             Err(mpsc::RecvTimeoutError::Timeout) => false,
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         };
-                        let now = start.elapsed().as_secs();
+                        let now = monitor.snapshot();
                         if updated || now != prev {
                             InvalidateRect(hwnd, null(), 0);
                             prev = now;
@@ -83,12 +84,28 @@ impl Overlay {
 }
 
 struct Panel {
-    start: Instant,
+    monitor: Monitor,
     caption: String,
 }
 thread_local! {static PANEL:RefCell<Option<Panel>>=const{RefCell::new(None)};}
 const WIDTH: i32 = 404;
-const HEIGHT: i32 = 118;
+const HEIGHT: i32 = 188;
+const PAUSE: RECT = RECT {
+    left: 18,
+    top: 141,
+    right: 197,
+    bottom: 175,
+};
+const STOP: RECT = RECT {
+    left: 207,
+    top: 141,
+    right: 386,
+    bottom: 175,
+};
+
+fn hit(rect: RECT, x: i32, y: i32) -> bool {
+    (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+}
 
 unsafe fn create() -> io::Result<HWND> {
     // The class is shared across successive recording sessions.
@@ -102,7 +119,7 @@ unsafe fn create() -> io::Result<HWND> {
                     lpfnWndProc: Some(window_proc),
                     hInstance: instance,
                     lpszClassName: name,
-                    hCursor: LoadCursorW(null_mut(), IDC_SIZEALL),
+                    hCursor: LoadCursorW(null_mut(), IDC_HAND),
                     ..Default::default()
                 };
                 if RegisterClassW(&wc) == 0 {
@@ -146,7 +163,33 @@ unsafe fn create() -> io::Result<HWND> {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_NCHITTEST => HTCAPTION as LRESULT,
+            WM_NCHITTEST => {
+                let mut rect = RECT::default();
+                GetWindowRect(hwnd, &mut rect);
+                let x = lp as i16 as i32 - rect.left;
+                let y = (lp >> 16) as i16 as i32 - rect.top;
+                if hit(PAUSE, x, y) || hit(STOP, x, y) {
+                    HTCLIENT as LRESULT
+                } else {
+                    HTCAPTION as LRESULT
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let x = lp as i16 as i32;
+                let y = (lp >> 16) as i16 as i32;
+                PANEL.with_borrow(|panel| {
+                    if let Some(p) = panel {
+                        if hit(PAUSE, x, y) {
+                            p.monitor.pause(!p.monitor.snapshot().paused);
+                        }
+                        if hit(STOP, x, y) {
+                            p.monitor.request_stop();
+                        }
+                    }
+                });
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_CLOSE | WM_NCRBUTTONUP => 0,
             WM_PAINT => {
@@ -233,10 +276,15 @@ unsafe fn paint(dc: HDC, panel: &Panel) {
         };
         let single = DT_SINGLELINE | DT_VCENTER;
         label("Peron", heading(18, 110), 0xe7ecc3, 17, 700, single);
-        label("●  REC", heading(239, 305), 0x7973ff, 13, 700, single);
-        let t = panel.start.elapsed().as_secs();
+        let state = panel.monitor.snapshot();
+        let (mode, accent) = if state.paused {
+            ("Ⅱ  JEDA", 0x65ceff)
+        } else {
+            ("●  REC", 0x7973ff)
+        };
+        label(mode, heading(237, 305), accent, 13, 700, single);
         label(
-            &format!("{:02}:{:02}", t / 60, t % 60),
+            &state.clock(),
             heading(304, 385),
             0xf8f5f3,
             16,
@@ -256,6 +304,54 @@ unsafe fn paint(dc: HDC, panel: &Panel) {
             400,
             DT_WORDBREAK | DT_END_ELLIPSIS,
         );
+        // Fill to RMS, with a separate sample peak marker. GDI colors are COLORREF.
+        let scale = |db: f32| 18 + ((db + 60.) / 60. * 280.) as i32;
+        let bar = |left, right| RECT {
+            left,
+            top: 117,
+            right,
+            bottom: 124,
+        };
+        fill(bar(18, 300), 0x443732);
+        for (lo, hi, color) in [
+            (-60., -20., 0xb9db66),
+            (-20., -9., 0x65ceff),
+            (-9., 0., 0x7973ff),
+        ] {
+            if state.rms > lo {
+                fill(bar(scale(lo), scale(state.rms.min(hi))), color);
+            }
+        }
+        let mut db = "Hening".to_string();
+        if state.peak > -60. {
+            let peak = scale(state.peak);
+            fill(bar(peak, peak + 2), 0xffffff);
+            db = format!("{:.1} dBFS", state.peak);
+        }
+        label(
+            if state.paused { "Jeda" } else { &db },
+            RECT {
+                left: 302,
+                top: 108,
+                right: 386,
+                bottom: 133,
+            },
+            0xd9ccc6,
+            12,
+            500,
+            single | DT_RIGHT,
+        );
+        fill(PAUSE, 0x443732);
+        fill(STOP, 0x38304c);
+        label(
+            if state.paused { "Lanjutkan" } else { "Jeda" },
+            PAUSE,
+            0xf8f5f3,
+            14,
+            600,
+            single | DT_CENTER,
+        );
+        label("■   Stop", STOP, 0xaaa4ff, 14, 600, single | DT_CENTER);
         BitBlt(dc, 0, 0, WIDTH, HEIGHT, mem, 0, 0, SRCCOPY);
         SelectObject(mem, original);
         DeleteObject(bitmap);
@@ -270,7 +366,8 @@ mod tests {
     #[test]
     #[ignore = "membuka panel sementara di desktop Windows"]
     fn recording_window_lifecycle() -> io::Result<()> {
-        let panel = Overlay::open(Instant::now(), true)?;
+        let monitor = Monitor::default();
+        let panel = Overlay::open(monitor.clone(), true)?;
         panel.caption("[00:00] Uji transkrip Peron");
         // Only match the Peron class in this test process.
         unsafe {
@@ -282,6 +379,10 @@ mod tests {
             let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             assert_ne!(style & WS_EX_TOPMOST, 0);
             assert_ne!(style & WS_EX_NOACTIVATE, 0);
+            SendMessageW(hwnd, WM_LBUTTONDOWN, 0, (150 << 16) | 50);
+            assert!(monitor.snapshot().paused);
+            SendMessageW(hwnd, WM_LBUTTONDOWN, 0, (150 << 16) | 255);
+            assert!(monitor.stop_requested());
             drop(panel);
             for _ in 0..50 {
                 if IsWindow(hwnd) == 0 {

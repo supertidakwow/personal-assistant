@@ -172,8 +172,8 @@ sebelum merekam. Zoom tidak menampilkan pemberitahuan rekaman Peron.
    tidak mematikan mikrofon yang direkam langsung oleh Peron.**
 4. Jalankan `cargo run --locked`. Saat mencoba speaker Zoom, ketik
    `/record`, tunggu beberapa detik, lalu `/stop`. Dengarkan hasil tes
-   sebelum rapat. Indikator REC menunjukkan proses aktif dan durasi,
-   bukan tingkat volume. Ctrl-Q juga menghentikan rekaman saat keluar.
+   sebelum rapat. Periksa meter audio saat speaker berbunyi. Ctrl-Q juga
+   menghentikan rekaman saat keluar.
 
 Hasil audio mono 24 kHz disimpan di `recordings/meeting-*.flac` dan
 diabaikan Git. Peron tidak mengunggah rekaman. Untuk menguji pencampuran
@@ -210,14 +210,32 @@ menimpanya. Berkas di luar `recordings/` tidak otomatis diabaikan Git.
 
 ### Overlay perekaman Windows
 
-Saat mengetik `/record` di dashboard, Peron membuka panel kecil di kanan
-atas layar utama. Panel tetap di atas jendela biasa dan bisa digeser dengan
-menyeretnya. Indikator REC dan durasi mengikuti sesi FFmpeg. Panel menampilkan
-potongan teks Whisper terbaru atau status audio saja jika transkripsi dimatikan.
-Teks panjang dapat terpotong di panel. Teks lengkap tetap ada di terminal dan
-berkas transkrip.
+Ketik `/record` di dashboard. Panel kecil di kanan atas tetap terlihat di atas
+jendela biasa. Seret bagian judul untuk memindahkannya. Panel menampilkan
+potongan transkrip terbaru jika Whisper aktif. Teks panjang bisa terpotong
+di panel. Teks lengkap tetap tersedia di terminal dan berkas TXT.
 
-Ketik `/stop` atau keluar dengan Ctrl-Q untuk mengakhiri rekaman dan menutup
-panel. Jika panel gagal dibuka, rekaman tetap berjalan dan pesan muncul di
-terminal. Panel bisa terlihat saat berbagi layar. Untuk menyembunyikannya,
-atur `PERON_OVERLAY=false` di `.env` sebelum menjalankan Peron.
+| Terminal | Tombol overlay | Hasil |
+|---|---|---|
+| `/pause` | Jeda | Hentikan sementara aliran audio ke FLAC dan Whisper |
+| `/resume` | Lanjutkan | Lanjutkan sesi yang sama |
+| `/stop` | Stop | Selesaikan berkas dan tutup panel |
+
+Durasi dihitung dari sampel audio yang diteruskan. Saat jeda, perangkat
+tetap terbuka dan Peron membuang sampel baru. Whisper bisa menyelesaikan
+teks dari audio sebelum jeda. Waktu dalam transkrip mengikuti audio yang
+disimpan. Rekaman hanya berisi audio, tanpa video atau tangkapan layar.
+
+Meter menunjukkan tingkat rata-rata kuadrat (RMS) dan puncak sinyal campuran
+dalam dBFS. Jika meter tetap menunjukkan Hening ketika peserta berbicara,
+periksa sumber audio di Windows. Meter tetap berfungsi saat Whisper dimatikan.
+
+Jika panel gagal dibuka, gunakan perintah terminal. Panel bisa terlihat
+saat berbagi layar. Atur `PERON_OVERLAY=false` sebelum membuka Peron untuk
+menonaktifkannya.
+
+Implementasi Rust ini mengadaptasi pola [kontrol rekaman](https://github.com/obs-rust/obs-studio/blob/44280162addc277bb01f02b03b3135dab5416fda/frontend/widgets/OBSBasic_Recording.cpp.hpp),
+[durasi aktif](https://github.com/obs-rust/obs-studio/blob/44280162addc277bb01f02b03b3135dab5416fda/frontend/widgets/OBSBasicStatusBar.cpp.hpp),
+dan [meter audio](https://github.com/obs-rust/obs-studio/blob/44280162addc277bb01f02b03b3135dab5416fda/rust/obs-audio-controls/src/volmeter.rs)
+dari obs-rust/obs-studio. Peron memakai panel Win32 dan dua proses FFmpeg
+untuk pengambilan audio DirectShow dan pengodean. OBS tidak perlu dipasang.

@@ -43,6 +43,19 @@ async fn interact(
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Result<(Reply, u64)>)>(1);
     let start = Instant::now();
     loop {
+        #[cfg(windows)]
+        if recording
+            .as_ref()
+            .is_some_and(|rec| rec.monitor.stop_requested())
+        {
+            if let Some(rec) = recording.take() {
+                match rec.stop() {
+                    Ok(reply) => log.extend(reply.level.unwrap_or(Level::Info).lines(&reply.text)),
+                    Err(e) => log.extend(Level::Error.lines(&format!("{e:#}"))),
+                }
+                scroll = 0;
+            }
+        }
         if let Some(rec) = recording.as_mut() {
             if let Some(live) = &rec.live {
                 for reply in live.lines.try_iter() {
@@ -146,10 +159,16 @@ async fn interact(
                 " Pesan "
             };
             let title = if let Some(rec) = &recording {
-                let t = rec.seconds();
-                format!(" REC {:02}:{:02} · /stop · {title}", t / 60, t % 60)
-                    .red()
-                    .bold()
+                let state = rec.monitor.snapshot();
+                if state.paused {
+                    format!(" JEDA {} · /resume · /stop ", state.clock())
+                        .yellow()
+                        .bold()
+                } else {
+                    format!(" REC {} · /pause · /stop · {title}", state.clock())
+                        .red()
+                        .bold()
+                }
             } else {
                 title.cyan()
             };
@@ -197,24 +216,10 @@ async fn interact(
             KeyCode::Backspace => {
                 input.pop();
             }
-            KeyCode::Enter if matches!(input.trim(), "/record" | "/stop") => {
-                let result = match input.trim() {
-                    "/record" if recording.is_some() => Ok(Reply::new(Level::Warning,"Rekaman sedang aktif.")),
-                    "/record" => Recording::start().map(|mut rec| {
-                        let overlay = rec.open_overlay();
-                        recording = Some(rec);
-                        match overlay {
-                            Ok(()) => Reply::new(Level::Success,"Perekam dimulai. Ketik /stop untuk menyimpan."),
-                            Err(e) => Reply::new(Level::Warning,format!(
-                                "Rekaman aktif tanpa overlay ({e}). Ketik /stop untuk menyimpan."
-                            )),
-                        }
-                    }),
-                    _ => match recording.take() {
-                        Some(rec) => rec.stop(),
-                        None => Ok(Reply::new(Level::Warning, "Tidak ada rekaman aktif.")),
-                    },
-                };
+            KeyCode::Enter
+                if matches!(input.trim(), "/record" | "/pause" | "/resume" | "/stop") =>
+            {
+                let result = control_recording(&mut recording, input.trim());
                 input.clear();
                 scroll = 0;
                 log.extend(match result {
@@ -241,5 +246,43 @@ async fn interact(
             }
             _ => (),
         }
+    }
+}
+
+fn control_recording(recording: &mut Option<Recording>, command: &str) -> Result<Reply> {
+    if command == "/record" {
+        if recording.is_some() {
+            return Ok(Reply::new(Level::Warning, "Rekaman sedang aktif."));
+        }
+        let mut rec = Recording::start()?;
+        let overlay = rec.open_overlay();
+        *recording = Some(rec);
+        return Ok(match overlay {
+            Ok(()) => Reply::new(
+                Level::Success,
+                "Rekaman aktif. Ketik /pause untuk jeda atau /stop untuk menyimpan.",
+            ),
+            Err(e) => Reply::new(
+                Level::Warning,
+                format!("Rekaman aktif tanpa overlay ({e}). Ketik /stop untuk menyimpan."),
+            ),
+        });
+    }
+    let Some(rec) = recording.as_ref() else {
+        return Ok(Reply::new(Level::Warning, "Tidak ada rekaman aktif."));
+    };
+    match command {
+        "/stop" => recording.take().unwrap().stop(),
+        "/pause" | "/resume" => {
+            let pause = command == "/pause";
+            rec.monitor.pause(pause);
+            let text = if pause {
+                "Rekaman dijeda. Ketik /resume untuk melanjutkan."
+            } else {
+                "Rekaman dilanjutkan."
+            };
+            Ok(Reply::new(Level::Info, text))
+        }
+        _ => anyhow::bail!("Perintah rekaman tidak dikenal"),
     }
 }

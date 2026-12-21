@@ -1,3 +1,4 @@
+use crate::monitor::Monitor;
 use crate::status::{Level, Reply};
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
@@ -10,13 +11,15 @@ use std::{
 };
 
 pub struct Recording {
-    child: Child,
+    capture: Child,
+    encoder: Child,
+    pump: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+    pub monitor: Monitor,
     #[cfg(windows)]
     pub overlay: Option<crate::overlay::Overlay>,
     pub live: Option<crate::transcription::Live>,
     path: PathBuf,
     errors: fs::File,
-    start: Instant,
 }
 
 impl Recording {
@@ -50,56 +53,73 @@ impl Recording {
                 .to_string(),
         );
         let errors = tempfile::tempfile()?;
-        let source = if mix {
-            "[0:a][1:a]amix=inputs=2:duration=shortest"
-        } else {
-            "[0:a]anull"
-        };
-        if live {
+        if mix {
             cmd.args([
                 "-filter_complex",
-                &format!("{source},asplit=2[archive][speech]"),
-                "-map",
-                "[archive]",
+                "[0:a][1:a]amix=inputs=2:duration=shortest",
             ]);
-        } else if mix {
-            cmd.args(["-filter_complex", source]);
         }
-        cmd.args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-n",
-            "-ac",
-            "1",
-            "-ar",
-            "24000",
-            "-c:a",
-            "flac",
-        ])
-        .arg(&path);
+        let mut encoder_cmd = Command::new("ffmpeg");
+        encoder_cmd
+            .args([
+                "-nostdin", "-v", "error", "-n", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i",
+                "pipe:0", "-c:a", "flac",
+            ])
+            .arg(&path);
         if live {
-            cmd.args(["-map", "[speech]"])
-                .args(crate::transcription::PCM)
-                .arg("pipe:1");
+            encoder_cmd.args(crate::transcription::PCM).arg("pipe:1");
         }
-        let mut child = cmd
+        let capture_errors = errors.try_clone()?;
+        let mut encoder = encoder_cmd
             .stdin(Stdio::piped())
             .stdout(if live { Stdio::piped() } else { Stdio::null() })
             .stderr(errors.try_clone()?)
             .spawn()
-            .context("Gagal membuka FFmpeg. Periksa PATH.")?;
+            .context("Gagal membuka encoder FFmpeg")?;
+        let capture = cmd
+            .args([
+                "-v",
+                "error",
+                "-ac",
+                "1",
+                "-ar",
+                "24000",
+                "-f",
+                "s16le",
+                "-flush_packets",
+                "1",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(capture_errors)
+            .spawn();
+        let mut capture = match capture {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = encoder.kill();
+                let _ = encoder.wait();
+                return Err(e).context("Gagal membuka sumber FFmpeg");
+            }
+        };
+        let input = capture.stdout.take().unwrap();
+        let output = encoder.stdin.take().unwrap();
+        let monitor = Monitor::default();
+        let source = monitor.clone();
+        let pump = std::thread::spawn(move || source.relay(input, output));
         Ok(Self {
             #[cfg(windows)]
             overlay: None,
-            live: child
+            live: encoder
                 .stdout
                 .take()
                 .map(|pipe| crate::transcription::Live::start(pipe, path.with_extension("txt"))),
-            child,
+            capture,
+            encoder,
+            pump: Some(pump),
+            monitor,
             path,
             errors,
-            start: Instant::now(),
         })
     }
 
@@ -107,24 +127,20 @@ impl Recording {
         #[cfg(windows)]
         if super::setting("PERON_OVERLAY", "true") == "true" {
             self.overlay = Some(crate::overlay::Overlay::open(
-                self.start,
+                self.monitor.clone(),
                 self.live.is_some(),
             )?);
         }
         Ok(())
     }
 
-    pub fn seconds(&self) -> u64 {
-        self.start.elapsed().as_secs()
-    }
-
     pub fn poll(&mut self) -> Result<()> {
-        if let Some(status) = self.child.try_wait()? {
+        if self.capture.try_wait()?.is_some() || self.encoder.try_wait()?.is_some() {
             self.errors.rewind()?;
             let mut buf = vec![];
             (&self.errors).take(1000).read_to_end(&mut buf)?;
             anyhow::bail!(
-                "Rekaman terhenti ({status}). Periksa {}. {}",
+                "Rekaman terhenti. Periksa {}. {}",
                 self.path.display(),
                 String::from_utf8_lossy(&buf)
             )
@@ -134,26 +150,38 @@ impl Recording {
 
     fn finish(&mut self) -> Result<()> {
         self.poll()?;
-        if let Some(mut stdin) = self.child.stdin.take() {
+        if let Some(mut stdin) = self.capture.stdin.take() {
             stdin.write_all(b"q\n")?;
         }
-        let end = Instant::now() + Duration::from_secs(4);
-        loop {
-            if let Some(status) = self.child.try_wait()? {
+        // Closing the capture pipe lets the relay flush and the encoder finalize FLAC.
+        let end = Instant::now() + Duration::from_secs(5);
+        for process in [&mut self.capture, &mut self.encoder] {
+            loop {
+                if let Some(status) = process.try_wait()? {
+                    ensure!(
+                        status.success(),
+                        "FFmpeg berhenti ({status}). Periksa {}",
+                        self.path.display()
+                    );
+                    break;
+                }
                 ensure!(
-                    status.success() && fs::metadata(&self.path)?.len() > 0,
-                    "Periksa berkas rekaman {}",
+                    Instant::now() < end,
+                    "FFmpeg tidak merespons. Periksa {}",
                     self.path.display()
                 );
-                return Ok(());
+                std::thread::sleep(Duration::from_millis(30));
             }
-            ensure!(
-                Instant::now() < end,
-                "FFmpeg tidak merespons. Periksa {}",
-                self.path.display()
-            );
-            std::thread::sleep(Duration::from_millis(30));
         }
+        if let Some(pump) = self.pump.take() {
+            pump.join()
+                .map_err(|_| anyhow::anyhow!("Aliran audio terhenti"))??;
+        }
+        ensure!(
+            self.monitor.sample_count() > 0 && fs::metadata(&self.path)?.len() > 0,
+            "Berkas audio kosong"
+        );
+        Ok(())
     }
 
     pub fn stop(mut self) -> Result<Reply> {
@@ -180,14 +208,17 @@ impl Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            if self.child.stdin.is_some() {
-                let _ = self.finish();
+        if self.capture.stdin.is_some() && self.capture.try_wait().ok().flatten().is_none() {
+            let _ = self.finish();
+        }
+        for child in [&mut self.capture, &mut self.encoder] {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.wait();
             }
-            if !matches!(self.child.try_wait(), Ok(Some(_))) {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-            }
+        }
+        if let Some(pump) = self.pump.take() {
+            let _ = pump.join();
         }
     }
 }
@@ -225,5 +256,43 @@ fn mix_and_decode() -> Result<()> {
             .sum::<f64>();
         assert!(power.abs() / samples.len() as f64 > 100.);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "memerlukan FFmpeg dengan lavfi"]
+fn pause_removes_audio_from_flac_without_whisper() -> Result<()> {
+    use std::thread::sleep;
+    let dir = tempfile::tempdir()?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-re", "-f", "lavfi", "-i", "sine=frequency=640"]);
+    let recording = Recording::launch(cmd, false, dir.path(), false)?;
+    let monitor = recording.monitor.clone();
+    let file = recording.path.clone();
+    let wait_for_audio = |from| -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(4);
+        while monitor.sample_count() < from + 7200 {
+            ensure!(Instant::now() < end, "Tidak ada audio");
+            sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    };
+    wait_for_audio(0)?;
+    assert!(monitor.snapshot().peak > -30.);
+    monitor.pause(true);
+    let before = monitor.sample_count();
+    sleep(Duration::from_millis(650));
+    assert_eq!(monitor.sample_count(), before);
+    monitor.pause(false);
+    wait_for_audio(before)?;
+    recording.stop()?;
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&file)
+        .args(["-f", "s16le", "-"])
+        .output()?;
+    assert!(decoded.status.success());
+    assert_eq!(decoded.stdout.len() as u64, monitor.sample_count() * 2);
+    assert!(!file.with_extension("txt").exists());
     Ok(())
 }
