@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{Local, NaiveDateTime, NaiveTime};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Reminder {
@@ -53,8 +53,7 @@ impl Store {
     }
     fn at(dir: &Path, now: NaiveDateTime) -> Result<Self> {
         fs::create_dir_all(dir)?;
-        let mut db = Connection::open(dir.join("peron.sqlite3"))?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        let mut db = crate::database::open(dir.join("peron.sqlite3"))?;
         if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? == 0 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Recheck inside the lock in case the worker and dashboard started together.
@@ -165,7 +164,9 @@ impl Store {
 }
 
 pub fn run(action: Action) -> Result<Vec<Reminder>> {
-    Store::open()?.action(action, Local::now().naive_local())
+    Store::open()
+        .and_then(|mut db| db.action(action, Local::now().naive_local()))
+        .map_err(crate::database::explain)
 }
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ impl Config {
     }
     pub fn load() -> Result<(Self, bool)> {
         let saved = if fs::exists(DB)? {
-            let db = Connection::open(DB)?;
+            let db = peron::database::read(DB)?;
             if db.table_exists(None, "preferences")? {
                 db.query_row(
                     "SELECT provider,model,url FROM preferences WHERE id=1",
@@ -95,7 +95,8 @@ impl Config {
         }
         #[cfg(not(windows))]
         let _ = new_key;
-        self.persist(&Connection::open(DB)?)
+        self.persist(&peron::database::open(DB)?)
+            .map_err(peron::database::explain)
     }
     fn persist(&self, db: &Connection) -> Result<()> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1),provider TEXT NOT NULL,model TEXT NOT NULL,url TEXT NOT NULL)")?;

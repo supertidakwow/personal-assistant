@@ -21,9 +21,7 @@ async fn ffmpeg(args: &[&str]) -> Option<Output> {
 }
 
 fn database() -> Result<()> {
-    use rusqlite::{Connection, OpenFlags};
-    let db =
-        Connection::open_with_flags("reminder/peron.sqlite3", OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = peron::database::read("reminder/peron.sqlite3")?;
     let result: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     ensure!(
         result == "ok" && db.table_exists(None, "reminders")?,
