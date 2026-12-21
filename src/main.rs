@@ -1,4 +1,5 @@
 mod commands;
+mod doctor;
 mod editor;
 mod markdown;
 mod monitor;
@@ -134,6 +135,7 @@ async fn ask(
         "/record" | "/pause" | "/resume" | "/stop" => {
             anyhow::bail!("Gunakan perintah rekaman di dashboard")
         }
+        "/doctor" => return Ok((doctor::check(Ok(&cfg)).await, 0)),
         "/help" => return Ok((Reply::new(Level::Info, commands::help()), 0)),
         "/setup" | "/provider" | "/model" | "/settings" | "/clear" | "/history" => {
             anyhow::bail!("Perintah sesi memerlukan dashboard")
@@ -264,13 +266,18 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn start() -> Result<()> {
-    if let Err(e) = dotenvy::dotenv() {
-        if !e.not_found() {
-            return Err(e.into());
-        }
+    if let Err(e) = dotenvy::dotenv()
+        && !e.not_found()
+    {
+        return Err(e.into());
+    }
+    let input = env::args().skip(1).collect::<Vec<_>>().join(" ");
+    if input.trim() == "/doctor" {
+        let config = Config::load().map(|(cfg, _)| cfg);
+        doctor::check(config.as_ref().map_err(|_| ())).await.print();
+        return Ok(());
     }
     let (config, first) = Config::load()?;
-    let input = env::args().skip(1).collect::<Vec<_>>().join(" ");
     if input.is_empty() {
         ui::dashboard(config, first).await
     } else {
@@ -286,15 +293,40 @@ async fn stream_chat() -> Result<()> {
     for api in [false, true] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
-        let app=Router::new().route(if api{"/chat/completions"}else{"/api/chat"},post(move |Json(body):Json<Value>| async move {
-            assert_eq!(body["stream"],true);
+        let path = if api {
+            "/chat/completions"
+        } else {
+            "/api/chat"
+        };
+        let respond = move |Json(body): Json<Value>| async move {
+            assert_eq!(body["stream"], true);
             if api {
-                let chunk=json!({"id":"id","model":"demo","created":1,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Halo"},"finish_reason":null}]});
-([("content-type","text/event-stream")],                format!("data: {chunk}\n\ndata: [DONE]\n\n"))
-            }else{
-([("content-type","application/x-ndjson")],                format!("{}\n",json!({"model":"demo","created_at":"2026-01-01T00:00:00Z","done":true,"message":{"role":"assistant","content":"Halo","thinking":"secret"},"eval_count":1,"prompt_eval_count":2})))
+                let chunk = json!({
+                    "id":"id","model":"demo","created":1,"object":"chat.completion.chunk",
+                    "choices":[{"index":0,"delta":{"role":"assistant","content":"Halo"},"finish_reason":null}]
+                });
+                (
+                    [("content-type", "text/event-stream")],
+                    format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                )
+            } else {
+                let done = body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
+                let message = if done {
+                    json!({"role":"assistant","content":"Halo","thinking":"secret"})
+                } else {
+                    json!({"role":"assistant","content":"","tool_calls":[{"function":{"name":"finance_lookup","arguments":{"symbol":""}}}]})
+                };
+                let chunk = json!({
+                    "model":"demo","created_at":"2026-01-01T00:00:00Z","done":true,
+                    "message":message,"eval_count":1,"prompt_eval_count":2
+                });
+                (
+                    [("content-type", "application/x-ndjson")],
+                    format!("{chunk}\n"),
+                )
             }
-        }));
+        };
+        let app = Router::new().route(path, post(respond));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let cfg = Config {
             provider: if api { "api" } else { "ollama" }.into(),
@@ -306,7 +338,12 @@ async fn stream_chat() -> Result<()> {
         let (answer, usage) = ask(Some(tx), cfg, "hi".into(), vec![]).await?;
         assert_eq!(answer.text, "Halo");
         if !api {
-            assert_eq!(usage, 3);
+            assert_eq!(usage, 6);
+            for state in ["mulai", "gagal"] {
+                assert!(
+                    matches!(rx.try_recv(),Ok(Progress::Tool(s)) if s==format!("finance_lookup · {state}"))
+                );
+            }
         }
         assert!(matches!(rx.try_recv(),Ok(Progress::Text(s)) if s=="Halo"));
         assert!(rx.try_recv().is_err());

@@ -22,7 +22,7 @@ pub const PCM: [&str; 8] = [
     "pcm_s16le",
 ];
 
-fn model() -> PathBuf {
+pub fn model() -> PathBuf {
     super::setting("PERON_WHISPER_MODEL", "models/ggml-small.bin").into()
 }
 

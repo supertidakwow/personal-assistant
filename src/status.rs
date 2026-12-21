@@ -62,6 +62,7 @@ pub struct Reply {
     pub level: Option<Level>,
     pub text: String,
     // Preserve machine-readable output when piped to another program.
+    pub checks: Vec<(Level, String)>,
     pub raw: Option<String>,
 }
 
@@ -70,6 +71,7 @@ impl Reply {
         Self {
             level: Some(level),
             text: text.into(),
+            checks: vec![],
             raw: None,
         }
     }
@@ -77,10 +79,17 @@ impl Reply {
         Self {
             level: None,
             text: text.into(),
+            checks: vec![],
             raw: None,
         }
     }
     pub fn print(self) {
+        for (level, text) in self.checks {
+            println!(
+                "{}",
+                level.format(&text, io::stdout().is_terminal() && colors_enabled())
+            );
+        }
         if !io::stdout().is_terminal() {
             println!("{}", self.raw.unwrap_or(self.text));
         } else if let Some(level) = self.level {

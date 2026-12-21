@@ -12,6 +12,17 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub fn preview(&self, masked: bool) -> Self {
+        let mut editor = Self::default();
+        if masked {
+            editor.text = "•".repeat(self.text.chars().count());
+            editor.cursor = self.text[..self.cursor].chars().count() * '•'.len_utf8();
+        } else {
+            editor.text = self.text.clone();
+            editor.cursor = self.cursor;
+        }
+        editor
+    }
     pub fn replace(&mut self, value: String) {
         self.cursor = value.len();
         self.text = value;

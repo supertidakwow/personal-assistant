@@ -7,6 +7,8 @@ use ratatui::{
 };
 use std::time::{Duration, Instant};
 
+type Job = tokio::task::JoinHandle<(String, Result<(Reply, u64)>)>;
+
 pub async fn dashboard(cfg: Config, first: bool) -> Result<()> {
     ensure!(
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
@@ -36,7 +38,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut rail = String::new();
     let mut tick = None;
     let mut recording: Option<Recording> = None;
-    let mut task: Option<tokio::task::JoinHandle<(String, Result<(Reply, u64)>)>> = None;
+    let mut task: Option<Job> = None;
     let mut cancelable = false;
     let mut rx = tokio::sync::mpsc::unbounded_channel().1;
     let mut partial = String::new();
@@ -108,15 +110,23 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             }
         }
         if finished {
-            let (question, result) = task.take().unwrap().await?;
+            let (question, result) = task.take().unwrap().await.unwrap_or_else(|_| {
+                (
+                    String::new(),
+                    Err(anyhow::anyhow!("Proses terhenti. Coba lagi.")),
+                )
+            });
             partial.clear();
             cancelable = false;
             busy = false;
             match result {
                 Ok((reply, usage)) => {
+                    for (level, line) in &reply.checks {
+                        log.extend(level.lines(line));
+                    }
                     let text = reply.text;
                     tokens += usage;
-                    if !question.starts_with('/') {
+                    if reply.level.is_none() && !question.starts_with('/') {
                         history.extend([Message::user(question), Message::assistant(&text)]);
                         history.drain(..history.len().saturating_sub(4));
                     }
@@ -246,7 +256,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                             if w.install {
                                 background::command("install").await?;
                             }
-                            Ok((check_setup(&current).await, 0))
+                            Ok((doctor::check(Ok(&current)).await, 0))
                         }
                         .await;
                         ("/setup".into(), result)
@@ -536,13 +546,5 @@ fn compact_layout() {
                 .iter()
                 .any(|c| c.symbol() == "界")
         );
-    }
-}
-
-async fn check_setup(cfg: &Config) -> Reply {
-    match cfg.models().await {
-        Ok(models) if models.contains(&cfg.model) => Reply::new(Level::Success, "Model tersedia."),
-        Ok(_) => Reply::new(Level::Warning, "Model tidak terdaftar. Cek /model."),
-        Err(e) => Reply::new(Level::Warning, e.to_string()),
     }
 }

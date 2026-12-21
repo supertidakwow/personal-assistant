@@ -14,8 +14,31 @@ cargo test --locked
 cargo run --locked -- /help
 ```
 
-Untuk pengaturan permanen, salin `.env.example` ke `.env` jika belum ada.
-Variabel shell lebih diutamakan. Pilih model yang mendukung pemanggilan alat.
+Jalankan `cargo run --locked` untuk membuka wizard pertama kali. Pilih
+Ollama, OpenAI atau API kompatibel OpenAI. Gunakan ↑↓ dan Enter, Ctrl+U
+untuk mengosongkan isian, atau Esc untuk membatalkan. Peron mengambil
+daftar model Ollama dari `/api/tags`. Nama model bisa diisi manual saat
+server offline. Pilih model yang mendukung streaming dan pemanggilan alat.
+
+`/setup` mengulang wizard. `/settings` dan `/provider` membuka pengaturan,
+sedangkan `/model` langsung ke pilihan model. Setelah dikonfirmasi,
+pengaturan berlaku di sesi aktif. Mengubah provider atau URL menghapus
+konteks AI. Saat dimulai ulang, prioritasnya variabel shell, lalu `.env`,
+preferensi SQLite di `reminder/peron.sqlite3`, kemudian nilai bawaan.
+Kosongkan variabel yang ingin dikelola lewat wizard.
+
+Isian kunci disamarkan. Windows menyimpan kunci yang diketik di Credential
+Manager per URL. Di sistem lain kunci dari wizard berlaku selama sesi.
+`PERON_API_KEY` digunakan untuk `PERON_BASE_URL` yang ditentukan lewat
+lingkungan atau `.env`, dengan URL bawaan OpenAI jika kosong. Untuk API
+lain, atur keduanya bersama. Gunakan HTTPS untuk server eksternal.
+
+`/doctor` juga berjalan setelah menyimpan pengaturan. Perintah ini memeriksa
+daftar model, akses API, SQLite, FFmpeg, keberadaan berkas Whisper serta
+perangkat DirectShow dan status pengingat latar di Windows. Pemeriksaan
+tidak merekam atau mengirim prompt. Server API yang tidak menyediakan
+`/models` bisa gagal diperiksa meski chat berfungsi. Untuk cek sekali jalan
+gunakan `cargo run --locked -- /doctor`.
 
 ### Ollama
 
@@ -55,8 +78,12 @@ Gunakan `$env:NO_COLOR = "1"` di PowerShell untuk menonaktifkan warna.
 Jika stdout dialihkan, `/list`, `/remind`, dan `/delete` tetap menghasilkan
 JSON tanpa dekorasi. Kesalahan perintah sekali jalan dikirim ke stderr.
 
-- Enter mengirim pesan. Page Up/Down menggulir, Ctrl-L membersihkan percakapan saat idle, Ctrl-Q atau Ctrl-C keluar.
-- Panel samping muncul mulai lebar 70 kolom. Peron menyimpan dua pasang pesan terakhir selama sesi. Jumlah token mengikuti laporan provider.
+- Enter mengirim. Ctrl+J menambah baris. Shift+Enter juga bisa jika terminal membedakannya. Gunakan ← →, Home, End, Backspace, Delete atau tempel teks beberapa baris.
+- Ketik `/`, pilih dengan ↑↓ dan lengkapi dengan Tab. Esc menutup menu. `/help` menampilkan daftar perintah. Salah ketik perintah tidak dikirim ke AI.
+- ↑↓ menelusuri 100 input terakhir di memori sesi. `/history` dan `/list` membuka panel sementara. Esc kembali, PgUp/PgDn menggulir.
+- Jawaban chat mengalir sebagai teks dan ditata sebagai Markdown setelah selesai. Esc membatalkan permintaan. Tindakan alat yang sudah dijalankan bisa tetap berlaku. Periksa `/list` jika perlu.
+- Ctrl+L atau `/clear` membersihkan percakapan dan konteks AI saat idle. Riwayat input tetap tersedia hingga keluar dengan Ctrl+Q atau Ctrl+C.
+- Bilah bawah menampilkan provider, model, token yang dilaporkan, jumlah pengingat dan status rekaman. Konteks AI menyimpan dua pasang pesan terakhir. Perintah sekali jalan melewati wizard dan mengembalikan hasil lengkap.
 - `/remind 14:30 Minum air`, `/list`, dan `/delete 14:30` berjalan tanpa model. Penghapusan mencakup semua pesan pada jam itu.
 - Pengingat sekali pakai disimpan di SQLite. Aktifkan proses latar Windows di bawah untuk menerima notifikasi setelah dashboard ditutup.
 - `/profile` membaca profil. `/profile Saya suka jawaban pendek` mengganti seluruh isi. Untuk menyunting dengan model, awali pesan dengan “ubah profil” atau “update my profile”. Salinan sebelumnya disimpan di `profile.md.bak`.
@@ -88,15 +115,9 @@ dikirim saat proses latar atau dashboard kembali berjalan.
 
 ### Setup pertama di terminal Windows
 
-Jalankan `cargo run --locked` dari folder proyek. Saat dashboard dibuka
-untuk pertama kali, Peron menawarkan pengingat latar.
-
-```text
-Pasang layanan pengingat di latar? [y/N]
-```
-
-- Ketik `y` untuk memasang dan langsung menjalankan layanan.
-- Tekan Enter atau ketik `n` untuk memakai pengingat hanya selama dashboard aktif.
+Wizard `/setup` menawarkan pengingat latar saat pertama kali dibuka di Windows.
+Pilih `y` lalu Enter untuk memasang atau biarkan pilihan awal Tidak.
+Konfirmasi di layar terakhir untuk menyimpan dan menjalankan pilihan.
 
 Peron menyimpan pilihan per akun Windows di
 `%LOCALAPPDATA%\Peron\background-setup.done`. Pengguna yang sudah memiliki

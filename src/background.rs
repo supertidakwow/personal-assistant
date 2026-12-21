@@ -68,11 +68,11 @@ pub async fn command(args: &str) -> Result<Reply> {
     } else {
         Level::Success
     };
-    if matches!(name, "install" | "uninstall") {
-        if let Err(err) = folder().and_then(|dir| remember(&dir)) {
-            level = Level::Warning;
-            reply.push_str(&format!("\nPilihan setup gagal disimpan. {err}"));
-        }
+    if matches!(name, "install" | "uninstall")
+        && let Err(err) = folder().and_then(|dir| remember(&dir))
+    {
+        level = Level::Warning;
+        reply.push_str(&format!("\nPilihan setup gagal disimpan. {err}"));
     }
     if args.trim().is_empty() {
         reply.push_str(&format!("\n{HELP}"));

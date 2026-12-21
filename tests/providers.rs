@@ -67,3 +67,33 @@ async fn ollama() {
 async fn api() {
     exercise(true).await
 }
+
+#[tokio::test]
+async fn doctor_checks_models_without_chat_or_secret_output() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/models",
+        axum::routing::get(|headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer private-fixture");
+            Json(json!({"data":[{"id":"example-model"}]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_peron"))
+        .current_dir(dir.path())
+        .env("PERON_PROVIDER", "api")
+        .env("PERON_API_KEY", "private-fixture")
+        .env("PERON_BASE_URL", base)
+        .env("PERON_MODEL", "example-model")
+        .arg("/doctor")
+        .output()
+        .await
+        .unwrap();
+    server.abort();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Model example-model tersedia"), "{text}");
+    assert!(!text.contains("private-fixture"));
+    assert!(!dir.path().join("reminder").exists());
+}

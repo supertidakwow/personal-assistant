@@ -3,6 +3,7 @@ use anyhow::{Result, bail};
 pub type Entry = (&'static str, &'static str);
 const ALL: &[Entry] = &[
     ("/help", "Panduan perintah"),
+    ("/doctor", "Periksa koneksi dan komponen lokal"),
     ("/setup", "Atur Peron dari awal"),
     ("/settings", "Lihat dan ubah pengaturan"),
     ("/provider", "Pilih provider"),
@@ -36,17 +37,16 @@ pub fn validate(input: &str) -> Result<()> {
         .split_whitespace()
         .next()
         .filter(|s| s.starts_with('/'))
+        && !ALL.iter().any(|(name, _)| *name == cmd)
     {
-        if !ALL.iter().any(|(name, _)| *name == cmd) {
-            let hint = ALL
-                .iter()
-                .min_by_key(|(name, _)| {
-                    strsim::levenshtein(name, &cmd.chars().take(32).collect::<String>())
-                })
-                .unwrap()
-                .0;
-            bail!("Perintah tidak dikenal. Maksudmu {hint}? Lihat /help.")
-        }
+        let hint = ALL
+            .iter()
+            .min_by_key(|(name, _)| {
+                strsim::levenshtein(name, &cmd.chars().take(32).collect::<String>())
+            })
+            .unwrap()
+            .0;
+        bail!("Perintah tidak dikenal. Maksudmu {hint}? Lihat /help.")
     }
     Ok(())
 }

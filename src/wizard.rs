@@ -141,12 +141,14 @@ impl Wizard {
         if !self.note.is_empty() {
             lines.push(Line::from(self.note.clone().yellow()));
         }
+        if matches!(self.page, Key | Model | Url) {
+            return (lines, self.field.preview(self.page == Key));
+        }
         let mut editor = Editor::default();
         editor.replace(match self.page {
-            Key => "•".repeat(self.field.text.chars().count()),
             Provider | Review => "↵".into(),
             Background => if self.install { "Ya" } else { "Tidak" }.into(),
-            _ => self.field.text.clone(),
+            _ => unreachable!(),
         });
         (lines, editor)
     }
