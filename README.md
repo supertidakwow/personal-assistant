@@ -79,15 +79,39 @@ besok jika jamnya sudah lewat. Pengingat untuk menit sekarang langsung
 jatuh tempo. Setelah komputer tertidur atau mati, pengingat yang terlewat
 dikirim saat proses latar atau dashboard kembali berjalan.
 
-### Instalasi dari PowerShell
+### Setup pertama di terminal Windows
 
-Setelah menyiapkan alat build Rust di atas, buka PowerShell di folder
-proyek menggunakan akun Windows yang biasa dipakai.
+Jalankan `cargo run --locked` dari folder proyek. Saat dashboard dibuka
+untuk pertama kali, Peron menawarkan pengingat latar.
 
-```powershell
-.\scripts\peron-service.ps1 install
-.\scripts\peron-service.ps1 status
+```text
+Pasang layanan pengingat di latar? [y/N]
 ```
+
+- Ketik `y` untuk memasang dan langsung menjalankan layanan.
+- Tekan Enter atau ketik `n` untuk memakai pengingat hanya selama dashboard aktif.
+
+Peron menyimpan pilihan per akun Windows di
+`%LOCALAPPDATA%\Peron\background-setup.done`. Pengguna yang sudah memiliki
+worker tidak ditanya lagi. Perintah sekali jalan seperti `peron /list`
+melewati setup. Jika pemasangan gagal, dashboard tetap bisa dipakai.
+
+### Kelola dari Peron
+
+| Perintah | Fungsi |
+|---|---|
+| `/background` | Tampilkan status dan daftar perintah |
+| `/background status` | Periksa status layanan |
+| `/background install` | Pasang atau perbarui dan langsung jalankan |
+| `/background start` | Jalankan kembali layanan |
+| `/background stop` | Hentikan sampai login berikutnya atau sampai dijalankan lagi |
+| `/background uninstall` | Hapus layanan dan executable tanpa menghapus pengingat |
+
+Perintah ini juga bisa dipanggil dari shell, misalnya
+`cargo run --locked -- /background status`. Peron menjalankan
+`scripts/peron-service.ps1` melalui Windows PowerShell, jadi gunakan
+folder proyek tepercaya dan pastikan kebijakan PowerShell mengizinkan skrip.
+Tidak diperlukan koneksi ke model AI.
 
 Installer membangun `peron-worker.exe` versi release, memeriksa database,
 menyalin executable ke `%LOCALAPPDATA%\Peron`, dan mendaftarkan tugas
@@ -106,15 +130,7 @@ Ctrl-Q, lalu tunggu notifikasi. Selama proses latar aktif, dashboard tidak
 mengirim ulang notifikasi yang sama. Jika proses berhenti, dashboard aktif
 mengambil alih setelah sekitar 15 detik.
 
-```powershell
-.\scripts\peron-service.ps1 stop
-.\scripts\peron-service.ps1 start
-.\scripts\peron-service.ps1 uninstall
-```
-
-`stop` berlaku sampai tugas dimulai kembali atau pengguna login lagi.
-`uninstall` menghapus tugas dan executable latar, sementara database tetap
-tersimpan. Di Linux, gunakan `cargo run --locked --bin peron-worker` untuk
+Di Linux, gunakan `cargo run --locked --bin peron-worker` untuk
 menguji proses latar dengan keluaran terminal.
 
 ## Rekam audio Zoom di Windows

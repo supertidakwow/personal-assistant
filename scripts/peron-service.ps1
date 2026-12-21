@@ -44,7 +44,7 @@ if ($current -and ($current.Actions.Execute -ne $exe)) {
 }
 if (!$current -and $Action -ne 'install') {
     if ($Action -in 'status','uninstall') { Write-Output 'Peron belum terpasang.'; return }
-    throw 'Jalankan install terlebih dahulu.'
+    throw 'Jalankan /background install terlebih dahulu.'
 }
 switch ($Action) {
     'install' {
@@ -74,9 +74,10 @@ switch ($Action) {
         }
     }
     'start' { Start-PeronTask }
-    'stop' { Stop-PeronTask }
+    'stop' { Stop-PeronTask; Write-Output 'Pengingat latar berhenti sampai login berikutnya atau /background start.' }
     'status' {
-        $current | Select-Object TaskName,State,@{Name='Project';Expression={$_.Actions.WorkingDirectory}}
+        Write-Output "Pengingat latar  $($current.State)"
+        Write-Output "Folder proyek    $($current.Actions.WorkingDirectory)"
     }
     'uninstall' {
         Stop-PeronTask

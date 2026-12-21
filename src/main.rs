@@ -1,3 +1,4 @@
+mod background;
 #[cfg(windows)]
 mod overlay;
 mod recording;
@@ -69,6 +70,9 @@ fn save_profile(text: &str) -> Result<()> {
 
 async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(String, u64)> {
     let (command, args) = input.split_once(' ').unwrap_or((&input, ""));
+    if command == "/background" {
+        return Ok((background::command(args).await?, 0));
+    }
     match command{
  "/transcribe"=> {
  let path=std::path::PathBuf::from(args.trim().trim_matches('"'));
@@ -86,7 +90,7 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(S
  return Ok((serde_json::to_string_pretty(&run(action)?)?,0))
  },
  "/record" | "/stop"=>anyhow::bail!("Gunakan perintah rekaman di dashboard"),
- "/help"=>return Ok(("/profile [teks] · /list · /remind HH:MM pesan · /delete HH:MM · /transcribe FILE · /record dan /stop di dashboard · Ctrl-L bersihkan · Ctrl-Q keluar".into(),0)),
+ "/help"=>return Ok(("/profile [teks] · /background · /list · /remind HH:MM pesan · /delete HH:MM · /transcribe FILE · /record dan /stop di dashboard · Ctrl-L bersihkan · Ctrl-Q keluar".into(),0)),
  _=>()
  }
     let lower = input.to_lowercase();

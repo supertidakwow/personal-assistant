@@ -8,15 +8,27 @@ use ratatui::{
 use std::time::{Duration, Instant};
 
 pub async fn dashboard(cfg: Config) -> Result<()> {
+    let notice = background::setup().await.unwrap_or_else(|err| {
+        Some(format!(
+            "Setup latar gagal. {err:#}\nCoba lagi dengan /background install."
+        ))
+    });
     let mut term = ratatui::init();
-    let result = interact(&mut term, cfg).await;
+    let result = interact(&mut term, cfg, notice).await;
     ratatui::restore();
     result
 }
 
-async fn interact(term: &mut ratatui::DefaultTerminal, cfg: Config) -> Result<()> {
+async fn interact(
+    term: &mut ratatui::DefaultTerminal,
+    cfg: Config,
+    notice: Option<String>,
+) -> Result<()> {
     let mut store = reminders::Store::open()?;
     let mut log = vec![Line::from("Peron   Ketik /help untuk bantuan.".cyan())];
+    if let Some(text) = notice {
+        log.extend(text.lines().map(|s| Line::from(s.to_owned().yellow())));
+    }
     let mut input = String::new();
     let mut history = Vec::new();
     let mut tokens = 0;
@@ -188,6 +200,12 @@ async fn interact(term: &mut ratatui::DefaultTerminal, cfg: Config) -> Result<()
                 let question = input.trim().to_owned();
                 input.clear();
                 log.push(Line::from(format!("Anda   {question}").green()));
+                if question == "/background install" {
+                    log.push(Line::from(
+                        "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit."
+                            .yellow(),
+                    ));
+                }
                 busy = true;
                 scroll = 0;
                 let (cfg, history, tx) = (cfg.clone(), history.clone(), tx.clone());
