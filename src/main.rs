@@ -38,23 +38,8 @@ struct Config {
     url: String,
     key: String,
 }
-impl Config {
-    fn load() -> Result<Self> {
-        let provider = setting("PERON_PROVIDER", "ollama");
-        let (model, url) = match provider.as_str() {
-            "ollama" => ("llama3.1:latest", "http://localhost:11434"),
-            "api" => ("gpt-4o-mini", "https://api.openai.com/v1"),
-            _ => anyhow::bail!("PERON_PROVIDER harus ollama atau api"),
-        };
-        Ok(Self {
-            provider,
-            key: setting("PERON_API_KEY", ""),
-            model: setting("PERON_MODEL", model),
-            url: setting("PERON_BASE_URL", url).trim_end_matches('/').into(),
-        })
-    }
-}
-
+mod settings;
+mod wizard;
 fn profile() -> Result<String> {
     match fs::read_to_string("profile.md") {
         Ok(s) => Ok(s),
@@ -150,7 +135,9 @@ async fn ask(
             anyhow::bail!("Gunakan perintah rekaman di dashboard")
         }
         "/help" => return Ok((Reply::new(Level::Info, commands::help()), 0)),
-        "/clear" | "/history" => anyhow::bail!("Perintah sesi memerlukan dashboard"),
+        "/setup" | "/provider" | "/model" | "/settings" | "/clear" | "/history" => {
+            anyhow::bail!("Perintah sesi memerlukan dashboard")
+        }
         _ => (),
     }
     let lower = input.to_lowercase();
@@ -282,10 +269,10 @@ async fn start() -> Result<()> {
             return Err(e.into());
         }
     }
-    let config = Config::load()?;
+    let (config, first) = Config::load()?;
     let input = env::args().skip(1).collect::<Vec<_>>().join(" ");
     if input.is_empty() {
-        ui::dashboard(config).await
+        ui::dashboard(config, first).await
     } else {
         ask(None, config, input, vec![]).await?.0.print();
         Ok(())

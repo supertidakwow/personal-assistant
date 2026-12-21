@@ -1,8 +1,7 @@
-use crate::status::{Level, Reply, colors_enabled};
+use crate::status::{Level, Reply};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
-    io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -81,88 +80,30 @@ pub async fn command(args: &str) -> Result<Reply> {
     Ok(Reply::new(level, reply))
 }
 
-fn choose(dir: &Path, mut input: impl BufRead, mut output: impl Write) -> Result<bool> {
-    if dir.join("background-setup.done").try_exists()? {
-        return Ok(false);
-    }
-    if dir.join("peron-worker.exe").try_exists()? {
-        remember(dir)?;
-        return Ok(false);
-    }
-    writeln!(
-        output,
-        "Peron · Pengaturan pengingat\nPengingat bisa tetap muncul saat terminal ditutup. Layanan otomatis mulai saat login Windows.\nPilihan ini bisa diubah nanti lewat /background."
-    )?;
-    loop {
-        write!(output, "Pasang layanan pengingat di latar? [y/N] ")?;
-        output.flush()?;
-        let mut answer = String::new();
-        if input.read_line(&mut answer)? == 0 {
-            return Ok(false);
-        }
-        match answer.trim().to_ascii_lowercase().as_str() {
-            "y" | "ya" | "yes" => return Ok(true),
-            "" | "n" | "no" | "tidak" => {
-                remember(dir)?;
-                return Ok(false);
-            }
-            _ => writeln!(
-                output,
-                "{}",
-                Level::Warning.format("Ketik y atau n.", colors_enabled())
-            )?,
-        }
-    }
+pub fn offer() -> bool {
+    cfg!(windows) && folder().is_ok_and(|dir| pending(&dir))
 }
-
-pub async fn setup() -> Result<Option<Reply>> {
-    if !cfg!(windows) || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Ok(None);
-    }
-    if !choose(&folder()?, io::stdin().lock(), io::stdout().lock())? {
-        return Ok(None);
-    }
-    Reply::new(
-        Level::Info,
-        "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit.",
-    )
-    .print();
-    Ok(Some(command("install").await?))
+fn pending(dir: &Path) -> bool {
+    !dir.join("background-setup.done").exists() && !dir.join("peron-worker.exe").exists()
+}
+pub fn skip() -> Result<()> {
+    remember(&folder()?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn default_skips_and_never_prompts_twice() -> Result<()> {
+    fn remember_background_choice() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        assert!(!choose(dir.path(), &b"\n"[..], io::sink())?);
-        let mut out = Vec::new();
-        assert!(!choose(dir.path(), &b"y\n"[..], &mut out)?);
-        assert!(out.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn only_explicit_yes_installs_and_failed_install_can_retry() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        assert!(!choose(dir.path(), io::empty(), io::sink())?);
-        assert!(choose(dir.path(), &b"?\nYa\n"[..], io::sink())?);
-        assert!(choose(dir.path(), &b"Y\n"[..], io::sink())?);
+        assert!(pending(dir.path()));
         remember(dir.path())?;
-        assert!(!choose(dir.path(), &b"y\n"[..], io::sink())?);
+        assert!(!pending(dir.path()));
+        let existing = tempfile::tempdir()?;
+        fs::write(existing.path().join("peron-worker.exe"), [])?;
+        assert!(!pending(existing.path()));
         Ok(())
     }
-
-    #[test]
-    fn existing_worker_skips_setup() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("peron-worker.exe"), [])?;
-        assert!(!choose(dir.path(), &b"y\n"[..], io::sink())?);
-        Ok(())
-    }
-
     #[test]
     fn background_is_read_only_without_arguments() {
         assert_eq!(action("").unwrap(), "status");

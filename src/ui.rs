@@ -7,32 +7,24 @@ use ratatui::{
 };
 use std::time::{Duration, Instant};
 
-pub async fn dashboard(cfg: Config) -> Result<()> {
-    let notice = background::setup().await.unwrap_or_else(|err| {
-        Some(Reply::new(
-            Level::Error,
-            format!("Setup latar gagal. {err:#}\nCoba lagi dengan /background install."),
-        ))
-    });
+pub async fn dashboard(cfg: Config, first: bool) -> Result<()> {
+    ensure!(
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        "Dashboard memerlukan terminal interaktif. Gunakan peron /help."
+    );
     let mut term = ratatui::init();
     let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
-    let result = interact(&mut term, cfg, notice).await;
+    let result = interact(&mut term, cfg, first).await;
     let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
     result
 }
 
-async fn interact(
-    term: &mut ratatui::DefaultTerminal,
-    cfg: Config,
-    notice: Option<Reply>,
-) -> Result<()> {
+async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: bool) -> Result<()> {
     let mut store = reminders::Store::open()?;
     let color = status::colors_enabled();
     let mut log = Level::Info.lines("Peron   Ketik /help untuk bantuan.");
-    if let Some(reply) = notice {
-        log.extend(reply.level.unwrap_or(Level::Info).lines(&reply.text));
-    }
+    let mut wizard = first.then(|| wizard::Wizard::new(&cfg, "/setup"));
     let mut rail_error = None;
     let mut input = editor::Editor::default();
     let mut history = Vec::new();
@@ -184,10 +176,17 @@ async fn interact(
                 });
             }
         }
+        let modal = wizard.as_mut().map(|w| w.view());
+        let active_input = if let Some((lines, field)) = modal {
+            display = lines;
+            Some(field)
+        } else {
+            None
+        };
         term.draw(|frame| {
             View {
                 log: display,
-                input: &input,
+                input: active_input.as_ref().unwrap_or(&input),
                 status,
                 activity,
                 scroll,
@@ -200,6 +199,10 @@ async fn interact(
         }
         let key = match event::read()? {
             Event::Paste(s) => {
+                if let Some(w) = wizard.as_mut() {
+                    w.paste(&s);
+                    continue;
+                }
                 panel = None;
                 completion = Some(0);
                 input.insert(&s);
@@ -212,6 +215,48 @@ async fn interact(
             continue;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(w) = wizard.as_mut()
+            && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c')))
+        {
+            if key.code == KeyCode::Esc {
+                wizard = None;
+                continue;
+            }
+            match w.key(key) {
+                Ok(true) => {
+                    let w = wizard.take().unwrap();
+                    if cfg.provider != w.cfg.provider || cfg.url != w.cfg.url {
+                        history.clear();
+                    }
+                    cfg = w.cfg;
+                    log.extend(Level::Success.lines("Pengaturan disimpan."));
+                    if w.offer
+                        && !w.install
+                        && let Err(e) = background::skip()
+                    {
+                        log.extend(Level::Warning.lines(&e.to_string()));
+                    }
+                    if w.install {
+                        log.extend(Level::Info.lines("Memasang pengingat latar…"));
+                    }
+                    let current = cfg.clone();
+                    busy = true;
+                    task = Some(tokio::spawn(async move {
+                        let result = async {
+                            if w.install {
+                                background::command("install").await?;
+                            }
+                            Ok((check_setup(&current).await, 0))
+                        }
+                        .await;
+                        ("/setup".into(), result)
+                    }));
+                }
+                Ok(false) => (),
+                Err(e) => w.error(e),
+            }
+            continue;
+        }
         if panel.is_some() && !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
             panel = None;
             scroll = 0;
@@ -289,6 +334,10 @@ async fn interact(
                 let question = input.submit();
                 scroll = 0;
                 match question.as_str() {
+                    "/settings" | "/setup" | "/model" | "/provider" => {
+                        wizard = Some(wizard::Wizard::new(&cfg, &question));
+                        continue;
+                    }
                     "/clear" => {
                         log.clear();
                         history.clear();
@@ -487,5 +536,13 @@ fn compact_layout() {
                 .iter()
                 .any(|c| c.symbol() == "界")
         );
+    }
+}
+
+async fn check_setup(cfg: &Config) -> Reply {
+    match cfg.models().await {
+        Ok(models) if models.contains(&cfg.model) => Reply::new(Level::Success, "Model tersedia."),
+        Ok(_) => Reply::new(Level::Warning, "Model tidak terdaftar. Cek /model."),
+        Err(e) => Reply::new(Level::Warning, e.to_string()),
     }
 }

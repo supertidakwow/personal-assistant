@@ -3,6 +3,10 @@ use anyhow::{Result, bail};
 pub type Entry = (&'static str, &'static str);
 const ALL: &[Entry] = &[
     ("/help", "Panduan perintah"),
+    ("/setup", "Atur Peron dari awal"),
+    ("/settings", "Lihat dan ubah pengaturan"),
+    ("/provider", "Pilih provider"),
+    ("/model", "Pilih model"),
     ("/record", "Mulai rekaman"),
     ("/remind", "HH:MM pesan"),
     ("/resume", "Lanjutkan rekaman"),
