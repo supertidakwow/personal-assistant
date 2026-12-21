@@ -132,7 +132,7 @@ async fn interact(
                         log.extend(level.lines(&text));
                     } else {
                         log.push(Line::from("Peron".cyan().bold()));
-                        log.extend(text.lines().map(|s| Line::from(s.to_owned())));
+                        log.extend(markdown::render(&text));
                     }
                 }
                 Err(e) => log.extend(Level::Error.lines(&format!("{e:#}"))),

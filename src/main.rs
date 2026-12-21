@@ -1,5 +1,6 @@
 mod commands;
 mod editor;
+mod markdown;
 mod monitor;
 mod status;
 use status::{Level, Reply};
