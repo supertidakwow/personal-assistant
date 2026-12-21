@@ -74,12 +74,7 @@ enum Progress {
     Tool(String),
 }
 type Events = tokio::sync::mpsc::UnboundedSender<Progress>;
-async fn ask(
-    events: Option<Events>,
-    cfg: Config,
-    input: String,
-    mut history: Vec<Message>,
-) -> Result<(Reply, u64)> {
+async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
     commands::validate(input.trim_start())?;
     let (command, args) = input
         .trim_start()
@@ -92,20 +87,18 @@ async fn ask(
         "/transcribe" => {
             let path = std::path::PathBuf::from(args.trim().trim_matches('"'));
             let text = tokio::task::spawn_blocking(move || transcription::file(&path)).await??;
-            return Ok((
+            Ok((
                 Reply::new(Level::Success, format!("Transkrip tersimpan di {text}")),
                 0,
-            ));
+            ))
         }
-        "/profile" if args.is_empty() => {
-            return Ok((
-                Reply::new(Level::Info, format!("Profil: {}", profile()?)),
-                0,
-            ));
-        }
+        "/profile" if args.is_empty() => Ok((
+            Reply::new(Level::Info, format!("Profil: {}", profile()?)),
+            0,
+        )),
         "/profile" => {
             save_profile(args)?;
-            return Ok((Reply::new(Level::Success, "Profil disimpan."), 0));
+            Ok((Reply::new(Level::Success, "Profil disimpan."), 0))
         }
         "/list" | "/delete" | "/remind" => {
             let action = match command {
@@ -131,17 +124,38 @@ async fn ask(
                 reply.text.push_str(&format!("\n{}  {}", r.time, r.message));
             }
             reply.raw = Some(serde_json::to_string_pretty(&items)?);
-            return Ok((reply, 0));
+            Ok((reply, 0))
         }
         "/record" | "/pause" | "/resume" | "/stop" => {
             anyhow::bail!("Gunakan perintah rekaman di dashboard")
         }
-        "/doctor" => return Ok((doctor::check(Ok(&cfg)).await, 0)),
-        "/help" => return Ok((Reply::new(Level::Info, commands::help()), 0)),
+        "/doctor" => {
+            let loaded;
+            let config = match cfg {
+                Some(c) => Ok(c),
+                None => {
+                    loaded = Config::load();
+                    loaded.as_ref().map(|(cfg, _)| cfg).map_err(|_| ())
+                }
+            };
+            Ok((doctor::check(config).await, 0))
+        }
+        "/help" => Ok((Reply::new(Level::Info, commands::help()), 0)),
         "/setup" | "/provider" | "/model" | "/settings" | "/clear" | "/history" => {
             anyhow::bail!("Perintah sesi memerlukan dashboard")
         }
-        _ => (),
+        _ => anyhow::bail!("Perintah tidak dikenal. Lihat /help."),
+    }
+}
+
+async fn ask(
+    events: Option<Events>,
+    cfg: Config,
+    input: String,
+    mut history: Vec<Message>,
+) -> Result<(Reply, u64)> {
+    if input.trim_start().starts_with('/') {
+        return local(&input, Some(&cfg)).await;
     }
     let lower = input.to_lowercase();
     let edit = [
@@ -249,9 +263,8 @@ async fn ask(
     Ok((reply, response.1))
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
-    match start().await {
+fn main() -> std::process::ExitCode {
+    match start() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             eprintln!(
@@ -266,7 +279,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-async fn start() -> Result<()> {
+fn start() -> Result<()> {
     environment::init();
     if let Err(e) = dotenvy::dotenv()
         && !e.not_found()
@@ -274,18 +287,21 @@ async fn start() -> Result<()> {
         anyhow::bail!("Gagal membaca .env. Periksa format dan izin berkas.");
     }
     let input = env::args().skip(1).collect::<Vec<_>>().join(" ");
-    if input.trim() == "/doctor" {
-        let config = Config::load().map(|(cfg, _)| cfg);
-        doctor::check(config.as_ref().map_err(|_| ())).await.print();
-        return Ok(());
-    }
-    let (config, first) = Config::load()?;
     if input.is_empty() {
-        ui::dashboard(config, first).await
-    } else {
-        ask(None, config, input, vec![]).await?.0.print();
-        Ok(())
+        let (config, first) = Config::load()?;
+        return tokio::runtime::Runtime::new()?.block_on(ui::dashboard(config, first));
     }
+    // One-shot commands don't need a pool of worker threads.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let (reply, _) = if input.trim_start().starts_with('/') {
+        rt.block_on(local(&input, None))?
+    } else {
+        rt.block_on(ask(None, Config::load()?.0, input, vec![]))?
+    };
+    reply.print();
+    Ok(())
 }
 
 #[tokio::test]
