@@ -1,3 +1,4 @@
+mod commands;
 mod editor;
 mod monitor;
 mod status;
@@ -74,7 +75,11 @@ fn save_profile(text: &str) -> Result<()> {
 }
 
 async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(Reply, u64)> {
-    let (command, args) = input.split_once(' ').unwrap_or((&input, ""));
+    commands::validate(input.trim_start())?;
+    let (command, args) = input
+        .trim_start()
+        .split_once(char::is_whitespace)
+        .unwrap_or((input.trim_start(), ""));
     if command == "/background" {
         return Ok((background::command(args).await?, 0));
     }
@@ -126,21 +131,8 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
         "/record" | "/pause" | "/resume" | "/stop" => {
             anyhow::bail!("Gunakan perintah rekaman di dashboard")
         }
-        "/help" => {
-            return Ok((
-                Reply::new(
-                    Level::Info,
-                    concat!(
-                        "Perintah Peron\n",
-                        "/profile [teks] · /background\n",
-                        "/list · /remind HH:MM pesan · /delete HH:MM\n",
-                        "/transcribe FILE · /record · /pause · /resume · /stop di dashboard\n",
-                        "Ctrl-L bersihkan · Ctrl-Q keluar"
-                    ),
-                ),
-                0,
-            ));
-        }
+        "/help" => return Ok((Reply::new(Level::Info, commands::help()), 0)),
+        "/clear" | "/history" => anyhow::bail!("Perintah sesi memerlukan dashboard"),
         _ => (),
     }
     let lower = input.to_lowercase();

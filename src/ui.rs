@@ -37,6 +37,8 @@ async fn interact(
     let mut input = editor::Editor::default();
     let mut history = Vec::new();
     let mut tokens = 0;
+    let mut completion = Some(0usize);
+    let mut panel: Option<Vec<Line<'static>>> = None;
     let mut busy = false;
     let mut scroll = 0u16;
     let mut rail = String::new();
@@ -147,9 +149,26 @@ async fn interact(
             " {rec}{} · {}  │  {tokens} token  │  {rail}",
             cfg.provider, cfg.model
         );
+        let choices = commands::matches(&input.text);
+        let mut display = log.clone();
+        if let Some(panel) = &panel {
+            display = panel.clone();
+        } else if let Some(index) = completion.filter(|_| !choices.is_empty()) {
+            let selected = index % choices.len();
+            let count = usize::from(term.size()?.height.saturating_sub(6)).clamp(1, 5);
+            let first = (selected + 1).saturating_sub(count);
+            for (i, (cmd, tip)) in choices.iter().enumerate().skip(first).take(count) {
+                let row = format!(" {} {cmd:14} {tip}", if selected == i { "❯" } else { " " });
+                display.push(if i == selected {
+                    Line::from(row.black().on_light_cyan().bold())
+                } else {
+                    Line::from(row.cyan())
+                });
+            }
+        }
         term.draw(|frame| {
             View {
-                log: &log,
+                log: &display,
                 input: &input,
                 status,
                 activity,
@@ -163,6 +182,8 @@ async fn interact(
         }
         let key = match event::read()? {
             Event::Paste(s) => {
+                panel = None;
+                completion = Some(0);
                 input.insert(&s);
                 continue;
             }
@@ -173,6 +194,41 @@ async fn interact(
             continue;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if panel.is_some() && !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            panel = None;
+            scroll = 0;
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                continue;
+            }
+        }
+        if let Some(index) = completion.filter(|_| !choices.is_empty()) {
+            let n = choices.len();
+            match key.code {
+                KeyCode::Up => {
+                    completion = Some((index + n - 1) % n);
+                    continue;
+                }
+                KeyCode::Down => {
+                    completion = Some((index + 1) % n);
+                    continue;
+                }
+                KeyCode::Esc => {
+                    completion = None;
+                    continue;
+                }
+                KeyCode::Tab => {
+                    input.replace(format!("{} ", choices[index % n].0));
+                    completion = None;
+                    continue;
+                }
+                _ => (),
+            }
+        }
+        completion = if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+            None
+        } else {
+            Some(0)
+        };
         match key.code {
             KeyCode::Char('c' | 'q') if ctrl => {
                 if let Some(rec) = recording.take() {
@@ -203,6 +259,49 @@ async fn interact(
             }
             KeyCode::Enter if !busy && !input.text.trim().is_empty() => {
                 let question = input.submit();
+                scroll = 0;
+                match question.as_str() {
+                    "/clear" => {
+                        log.clear();
+                        history.clear();
+                        continue;
+                    }
+                    "/list" | "/history" => {
+                        let mut lines = vec![Line::from(
+                            if question == "/list" {
+                                "Pengingat"
+                            } else {
+                                "Riwayat sesi"
+                            }
+                            .cyan()
+                            .bold(),
+                        )];
+                        if question == "/list" {
+                            match store.pending() {
+                                Ok(items) => {
+                                    for item in items {
+                                        lines.push(Line::raw(format!(
+                                            "{}   {}",
+                                            item.time, item.message
+                                        )));
+                                    }
+                                }
+                                Err(e) => lines.extend(Level::Error.lines(&e.to_string())),
+                            }
+                        } else {
+                            for entry in input.history.iter().rev().skip(1).rev() {
+                                lines.extend(entry.lines().map(|s| Line::raw(s.to_owned())));
+                            }
+                        }
+                        if lines.len() == 1 {
+                            lines.push(Line::raw("Belum ada entri."));
+                        }
+                        lines.push(Line::from("Esc kembali · PgUp/PgDn gulir".dark_gray()));
+                        panel = Some(lines);
+                        continue;
+                    }
+                    _ => (),
+                }
                 log.push(Line::from("Anda".green().bold()));
                 log.extend(question.lines().map(|s| Line::raw(s.to_string())));
                 if question == "/background install" {
