@@ -20,12 +20,38 @@ untuk mengosongkan isian, atau Esc untuk membatalkan. Peron mengambil
 daftar model Ollama dari `/api/tags`. Nama model bisa diisi manual saat
 server offline. Pilih model yang mendukung streaming dan pemanggilan alat.
 
-`/setup` mengulang wizard. `/settings` dan `/provider` membuka pengaturan,
-sedangkan `/model` langsung ke pilihan model. Setelah dikonfirmasi,
-pengaturan berlaku di sesi aktif. Mengubah provider atau URL menghapus
-konteks AI. Saat dimulai ulang, prioritasnya variabel shell, lalu `.env`,
-preferensi SQLite di `reminder/peron.sqlite3`, kemudian nilai bawaan.
-Kosongkan variabel yang ingin dikelola lewat wizard.
+### Pengaturan dari terminal
+
+Buka `/settings`. Gunakan ↑↓ untuk memilih, Enter untuk membuka dan Esc
+untuk kembali. Saat mengedit, gunakan Ctrl+U untuk mengosongkan teks
+atau ←→ untuk mengganti pilihan. Tekan Enter untuk meninjau perubahan,
+lalu Enter lagi untuk menyimpan.
+
+| Menu | Yang bisa diubah |
+|---|---|
+| Model & API | Penyedia, alamat server, kunci API, dan model |
+| Audio rapat | Nama perangkat DirectShow untuk suara peserta dan mikrofon opsional |
+| Transkripsi | Lokasi model Whisper, kode bahasa atau `auto`, dan transkripsi langsung |
+| Overlay | Tampilan jendela rekaman Windows |
+| Pengingat latar | Status, pemasangan, mulai, berhenti, atau hapus layanan Windows |
+| Variabel .env | Pengaturan proyek yang didukung Peron, termasuk penyedia, URL, dan model AI |
+
+Pengaturan audio, transkripsi, dan overlay ditulis ke `.env` di direktori
+proyek. Peron membuat berkas jika belum ada. Perubahan berlaku pada
+rekaman atau transkripsi berikutnya. Rekaman yang berjalan tetap memakai
+pilihan sebelumnya.
+
+`/setup` mengulang wizard. `/provider` dan `/model` membuka pilihan AI.
+Menu **Model & API** menyimpan preferensi AI di SQLite. Untuk memperbarui
+`PERON_PROVIDER`, `PERON_BASE_URL`, dan `PERON_MODEL` di `.env` sekaligus,
+pilih **Variabel .env → Penyedia, URL, dan model AI**. Mengubah penyedia
+atau URL menghapus konteks AI. Saat mulai ulang, Peron mengutamakan
+variabel terminal, lalu `.env`, SQLite, dan nilai bawaan. Hapus variabel
+yang diatur langsung di terminal sebelum mengeditnya lewat Peron.
+
+Editor tidak menulis kunci API ke `.env`. Jika sudah ada `PERON_API_KEY`,
+Peron mencegah perubahan URL di berkas agar kunci lama tidak terkirim
+ke server lain.
 
 Isian kunci disamarkan. Windows menyimpan kunci yang diketik di Credential
 Manager per URL. Di sistem lain kunci dari wizard berlaku selama sesi.
@@ -33,7 +59,7 @@ Manager per URL. Di sistem lain kunci dari wizard berlaku selama sesi.
 lingkungan atau `.env`, dengan URL bawaan OpenAI jika kosong. Untuk API
 lain, atur keduanya bersama. Gunakan HTTPS untuk server eksternal.
 
-`/doctor` juga berjalan setelah menyimpan pengaturan. Perintah ini memeriksa
+`/doctor` juga berjalan setelah menyimpan pengaturan AI. Perintah ini memeriksa
 daftar model, akses API, SQLite, FFmpeg, keberadaan berkas Whisper serta
 perangkat DirectShow dan status pengingat latar di Windows. Pemeriksaan
 tidak merekam atau mengirim prompt. Server API yang tidak menyediakan

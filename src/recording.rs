@@ -27,7 +27,7 @@ impl Recording {
         let device = super::setting("PERON_MEETING_AUDIO", "");
         ensure!(
             !device.is_empty(),
-            "Pilih sumber audio Zoom di PERON_MEETING_AUDIO. Lihat README untuk daftar perangkat Windows."
+            "Audio rapat belum diatur. Buka /settings → Audio rapat → Suara peserta."
         );
         ensure!(cfg!(windows), "Perekaman DirectShow memerlukan Windows.");
         let mut cmd = Command::new("ffmpeg");

@@ -95,7 +95,8 @@ pub async fn check(cfg: Result<&Config, ()>) -> Reply {
         } else {
             (
                 Warning,
-                "Model Whisper belum tersedia. Cek PERON_WHISPER_MODEL.".into(),
+                "Model Whisper belum ditemukan. Periksa lokasi berkas di /settings → Transkripsi."
+                    .into(),
             )
         },
     );
@@ -130,7 +131,7 @@ pub async fn check(cfg: Result<&Config, ()>) -> Reply {
             } else {
                 (
                     Warning,
-                    "Cek PERON_MEETING_AUDIO dan PERON_MEETING_MIC di daftar DirectShow.".into(),
+                    "Perangkat belum terdeteksi. Cocokkan nama DirectShow di /settings → Audio rapat.".into(),
                 )
             },
         );

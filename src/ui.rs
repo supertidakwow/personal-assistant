@@ -25,7 +25,11 @@ pub async fn dashboard(cfg: Config, first: bool) -> Result<()> {
 async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: bool) -> Result<()> {
     let mut store = reminders::Store::open()?;
     let color = status::colors_enabled();
-    let mut log = Level::Info.lines("Peron   Ketik /help untuk bantuan.");
+    let mut log = vec![
+        Line::from("  Ada yang bisa kubantu?".bold()),
+        Line::from("  Ketik / untuk melihat perintah atau /settings untuk mengatur Peron.".cyan()),
+    ];
+    let mut preferences: Option<preferences::Preferences> = None;
     let mut wizard = first.then(|| wizard::Wizard::new(&cfg, "/setup"));
     let mut rail_error = None;
     let mut input = editor::Editor::default();
@@ -186,7 +190,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 });
             }
         }
-        let modal = wizard.as_mut().map(|w| w.view());
+        let modal = wizard
+            .as_mut()
+            .map(|w| w.view())
+            .or_else(|| preferences.as_ref().map(|p| p.view()));
         let active_input = if let Some((lines, field)) = modal {
             display = lines;
             Some(field)
@@ -197,6 +204,12 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             View {
                 log: display,
                 input: active_input.as_ref().unwrap_or(&input),
+                modal: active_input.is_some(),
+                editing: wizard
+                    .as_ref()
+                    .map(|w| w.editing())
+                    .or_else(|| preferences.as_ref().map(|p| p.editing()))
+                    .unwrap_or(true),
                 status,
                 activity,
                 scroll,
@@ -211,6 +224,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             Event::Paste(s) => {
                 if let Some(w) = wizard.as_mut() {
                     w.paste(&s);
+                    continue;
+                }
+                if let Some(p) = preferences.as_mut() {
+                    p.paste(&s);
                     continue;
                 }
                 panel = None;
@@ -239,7 +256,12 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                         history.clear();
                     }
                     cfg = w.cfg;
-                    log.extend(Level::Success.lines("Pengaturan disimpan."));
+                    log.extend(Level::Success.lines(if w.sync_env {
+                        "Pengaturan AI tersimpan di .env dan SQLite. Memeriksa koneksi…"
+                    } else {
+                        "Pengaturan AI tersimpan. Memeriksa koneksi…"
+                    }));
+                    preferences = None;
                     if w.offer
                         && !w.install
                         && let Err(e) = background::skip()
@@ -264,6 +286,31 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 }
                 Ok(false) => (),
                 Err(e) => w.error(e),
+            }
+            continue;
+        }
+        if let Some(p) = preferences.as_mut()
+            && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c')))
+        {
+            use preferences::Action;
+            match p.key(key) {
+                Action::Stay => (),
+                Action::Close => preferences = None,
+                Action::Ai(sync) => {
+                    let mut w = wizard::Wizard::new(&cfg, "/provider");
+                    w.sync_env = sync;
+                    wizard = Some(w);
+                }
+                Action::Service(name) => {
+                    preferences = None;
+                    busy = true;
+                    task = Some(tokio::spawn(async move {
+                        (
+                            "/background".into(),
+                            background::command(name).await.map(|r| (r, 0)),
+                        )
+                    }));
+                }
             }
             continue;
         }
@@ -344,7 +391,11 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 let question = input.submit();
                 scroll = 0;
                 match question.as_str() {
-                    "/settings" | "/setup" | "/model" | "/provider" => {
+                    "/settings" => {
+                        preferences = Some(preferences::Preferences::default());
+                        continue;
+                    }
+                    "/setup" | "/model" | "/provider" => {
                         wizard = Some(wizard::Wizard::new(&cfg, &question));
                         continue;
                     }
@@ -452,6 +503,8 @@ fn control_recording(recording: &mut Option<Recording>, command: &str) -> Result
 struct View<'a> {
     log: Vec<Line<'static>>,
     input: &'a editor::Editor,
+    modal: bool,
+    editing: bool,
     status: String,
     activity: String,
     scroll: u16,
@@ -478,15 +531,33 @@ impl View<'_> {
             Line::from(vec![
                 "  PERON  ".cyan().bold(),
                 concat!("v", env!("CARGO_PKG_VERSION")).dark_gray(),
-                "    / perintah   ↑↓ riwayat   Ctrl+Q keluar".dark_gray(),
+                if self.modal {
+                    "    Esc kembali   Ctrl+Q keluar"
+                } else {
+                    "    / perintah   ↑↓ riwayat   Ctrl+Q keluar"
+                }
+                .dark_gray(),
             ]),
             top,
         );
+        let selected = if self.modal {
+            self.log
+                .iter()
+                .position(|line| line.to_string().trim_start().starts_with('❯'))
+                .map(|i| {
+                    Paragraph::new(self.log[..i].to_vec())
+                        .wrap(Wrap { trim: false })
+                        .line_count(chat.width) as u16
+                })
+        } else {
+            None
+        };
         let para = Paragraph::new(self.log).wrap(Wrap { trim: false });
         let offset = para
             .line_count(chat.width)
             .saturating_sub(chat.height as usize)
             .min(u16::MAX as usize) as u16;
+        let offset = selected.map_or(offset, |pos| offset.min(pos));
         frame.render_widget(para.scroll((offset.saturating_sub(self.scroll), 0)), chat);
         let content: Vec<_> = rows
             .iter()
@@ -494,11 +565,20 @@ impl View<'_> {
             .take(lines)
             .enumerate()
             .map(|(i, s)| {
-                let prefix = if first + i == 0 { "❯ " } else { "  " };
+                let prefix = if self.editing && first + i == 0 {
+                    "❯ "
+                } else {
+                    "  "
+                };
                 Line::from(vec![
                     prefix.cyan().bold(),
                     if self.input.text.is_empty() {
-                        "Tanyakan sesuatu ke Peron…".dark_gray()
+                        if self.modal {
+                            "Ketik di sini…"
+                        } else {
+                            "Tulis pesan atau ketik /…"
+                        }
+                        .dark_gray()
                     } else {
                         Span::raw(s.as_str())
                     },
@@ -511,7 +591,9 @@ impl View<'_> {
             .title(self.activity.cyan().bold());
         frame.render_widget(Paragraph::new(content).block(block), bar);
         frame.render_widget(Line::from(self.status).cyan(), footer);
-        frame.set_cursor_position((bar.x + 2 + x as u16, bar.y + 1 + (y - first) as u16));
+        if self.editing {
+            frame.set_cursor_position((bar.x + 2 + x as u16, bar.y + 1 + (y - first) as u16));
+        }
         if !self.color {
             for cell in &mut frame.buffer_mut().content {
                 cell.fg = Color::Reset;
@@ -531,6 +613,8 @@ fn compact_layout() {
             View {
                 log: vec![],
                 input: &input,
+                modal: false,
+                editing: true,
                 status: "ollama".into(),
                 activity: String::new(),
                 scroll: 0,

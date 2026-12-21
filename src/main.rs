@@ -1,8 +1,10 @@
 mod commands;
 mod doctor;
 mod editor;
+mod environment;
 mod markdown;
 mod monitor;
+mod preferences;
 mod status;
 use status::{Level, Reply};
 use std::io::IsTerminal;
@@ -26,8 +28,7 @@ use rig::{
 use std::{env, fs, io::ErrorKind};
 
 fn setting(name: &str, default: &str) -> String {
-    env::var(name)
-        .ok()
+    environment::value(name)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| default.into())
 }
@@ -266,10 +267,11 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn start() -> Result<()> {
+    environment::init();
     if let Err(e) = dotenvy::dotenv()
         && !e.not_found()
     {
-        return Err(e.into());
+        anyhow::bail!("Gagal membaca .env. Periksa format dan izin berkas.");
     }
     let input = env::args().skip(1).collect::<Vec<_>>().join(" ");
     if input.trim() == "/doctor" {
