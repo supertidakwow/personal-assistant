@@ -44,7 +44,10 @@ async fn interact(
     let mut rail = String::new();
     let mut tick = None;
     let mut recording: Option<Recording> = None;
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, Result<(Reply, u64)>)>(1);
+    let mut task: Option<tokio::task::JoinHandle<(String, Result<(Reply, u64)>)>> = None;
+    let mut cancelable = false;
+    let mut rx = tokio::sync::mpsc::unbounded_channel().1;
+    let mut partial = String::new();
     let start = Instant::now();
     loop {
         #[cfg(windows)]
@@ -105,7 +108,17 @@ async fn interact(
                 }
             }
         }
-        if let Ok((question, result)) = rx.try_recv() {
+        let finished = task.as_ref().is_some_and(|job| job.is_finished());
+        while let Ok(progress) = rx.try_recv() {
+            match progress {
+                Progress::Text(text) => partial.push_str(&text),
+                Progress::Tool(state) => log.extend(Level::Info.lines(&state)),
+            }
+        }
+        if finished {
+            let (question, result) = task.take().unwrap().await?;
+            partial.clear();
+            cancelable = false;
             busy = false;
             match result {
                 Ok((reply, usage)) => {
@@ -128,8 +141,9 @@ async fn interact(
         }
         let activity = if busy {
             format!(
-                " {} Memproses ",
-                ["⠋", "⠙", "⠹", "⠸"][(start.elapsed().as_millis() / 120 % 4) as usize]
+                " {} Memproses {} ",
+                ["⠋", "⠙", "⠹", "⠸"][(start.elapsed().as_millis() / 120 % 4) as usize],
+                if cancelable { "· Esc batal" } else { "" }
             )
         } else {
             String::new()
@@ -151,6 +165,10 @@ async fn interact(
         );
         let choices = commands::matches(&input.text);
         let mut display = log.clone();
+        if !partial.is_empty() {
+            display.push(Line::from("Peron".cyan().bold()));
+            display.extend(partial.lines().map(|l| Line::raw(l.to_owned())));
+        }
         if let Some(panel) = &panel {
             display = panel.clone();
         } else if let Some(index) = completion.filter(|_| !choices.is_empty()) {
@@ -168,7 +186,7 @@ async fn interact(
         }
         term.draw(|frame| {
             View {
-                log: &display,
+                log: display,
                 input: &input,
                 status,
                 activity,
@@ -230,6 +248,16 @@ async fn interact(
             Some(0)
         };
         match key.code {
+            KeyCode::Esc if cancelable => {
+                task.take().unwrap().abort();
+                rx = tokio::sync::mpsc::unbounded_channel().1;
+                partial.clear();
+                cancelable = false;
+                busy = false;
+                log.extend(Level::Warning.lines(
+                    "Jawaban dibatalkan. Aksi alat yang sudah berjalan mungkin tetap berlaku.",
+                ));
+            }
             KeyCode::Char('c' | 'q') if ctrl => {
                 if let Some(rec) = recording.take() {
                     rec.stop()?;
@@ -311,11 +339,14 @@ async fn interact(
                 }
                 busy = true;
                 scroll = 0;
-                let (cfg, history, tx) = (cfg.clone(), history.clone(), tx.clone());
-                tokio::spawn(async move {
-                    let result = ask(cfg, question.clone(), history).await;
-                    let _ = tx.send((question, result)).await;
-                });
+                let (cfg, history) = (cfg.clone(), history.clone());
+                let (tx, receiver) = tokio::sync::mpsc::unbounded_channel();
+                rx = receiver;
+                cancelable = !question.starts_with('/');
+                task = Some(tokio::spawn(async move {
+                    let result = ask(Some(tx), cfg, question.clone(), history).await;
+                    (question, result)
+                }));
             }
             _ => input.edit(key),
         }
@@ -360,7 +391,7 @@ fn control_recording(recording: &mut Option<Recording>, command: &str) -> Result
     }
 }
 struct View<'a> {
-    log: &'a [Line<'static>],
+    log: Vec<Line<'static>>,
     input: &'a editor::Editor,
     status: String,
     activity: String,
@@ -392,7 +423,7 @@ impl View<'_> {
             ]),
             top,
         );
-        let para = Paragraph::new(self.log.to_vec()).wrap(Wrap { trim: false });
+        let para = Paragraph::new(self.log).wrap(Wrap { trim: false });
         let offset = para
             .line_count(chat.width)
             .saturating_sub(chat.height as usize)
@@ -439,7 +470,7 @@ fn compact_layout() {
         input.insert("halo\n世界");
         term.draw(|f| {
             View {
-                log: &[],
+                log: vec![],
                 input: &input,
                 status: "ollama".into(),
                 activity: String::new(),

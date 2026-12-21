@@ -35,6 +35,7 @@ struct Config {
     provider: String,
     model: String,
     url: String,
+    key: String,
 }
 impl Config {
     fn load() -> Result<Self> {
@@ -46,6 +47,7 @@ impl Config {
         };
         Ok(Self {
             provider,
+            key: setting("PERON_API_KEY", ""),
             model: setting("PERON_MODEL", model),
             url: setting("PERON_BASE_URL", url).trim_end_matches('/').into(),
         })
@@ -74,7 +76,22 @@ fn save_profile(text: &str) -> Result<()> {
     Ok(())
 }
 
-async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(Reply, u64)> {
+use futures_util::StreamExt;
+use rig::{
+    agent::MultiTurnStreamItem,
+    streaming::{StreamedAssistantContent, StreamingPrompt},
+};
+enum Progress {
+    Text(String),
+    Tool(String),
+}
+type Events = tokio::sync::mpsc::UnboundedSender<Progress>;
+async fn ask(
+    events: Option<Events>,
+    cfg: Config,
+    input: String,
+    mut history: Vec<Message>,
+) -> Result<(Reply, u64)> {
     commands::validate(input.trim_start())?;
     let (command, args) = input
         .trim_start()
@@ -167,22 +184,51 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
                 builder.build()
             } else {
                 builder
-                    .tool(tools::Set)
-                    .tool(tools::List)
-                    .tool(tools::Delete)
-                    .tool(tools::Web)
-                    .tool(tools::News)
-                    .tool(tools::Finance)
-                    .tool(tools::Browse)
+                    .tool(tools::Set(events.clone()))
+                    .tool(tools::List(events.clone()))
+                    .tool(tools::Delete(events.clone()))
+                    .tool(tools::Web(events.clone()))
+                    .tool(tools::News(events.clone()))
+                    .tool(tools::Finance(events.clone()))
+                    .tool(tools::Browse(events.clone()))
                     .build()
             };
-            agent
-                .prompt(input)
-                .with_history(&mut history)
-                .max_turns(3)
-                .with_tool_concurrency(3)
-                .extended_details()
-                .await?
+            if let Some(tx) = events.filter(|_| !edit) {
+                let mut stream = agent
+                    .stream_prompt(input)
+                    .with_history(history)
+                    .multi_turn(3)
+                    .await;
+                let mut answer = None;
+                while let Some(item) = stream.next().await {
+                    match item.map_err(|_| {
+                        anyhow::anyhow!(
+                            "Streaming gagal. Cek /doctor dan dukungan streaming model."
+                        )
+                    })? {
+                        MultiTurnStreamItem::StreamAssistantItem(
+                            StreamedAssistantContent::Text(t),
+                        ) => {
+                            let _ = tx.send(Progress::Text(t.text));
+                        }
+                        MultiTurnStreamItem::FinalResponse(r) => {
+                            answer = Some((r.response().to_owned(), r.usage().total_tokens))
+                        }
+                        _ => (),
+                    }
+                }
+                answer.context("Streaming terputus")?
+            } else {
+                let response = agent
+                    .prompt(input)
+                    .with_history(&mut history)
+                    .max_turns(3)
+                    .with_tool_concurrency(3)
+                    .extended_details()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Permintaan model gagal. Cek /doctor."))?;
+                (response.output, response.total_usage.total_tokens)
+            }
         }};
     }
     let response = if cfg.provider == "ollama" {
@@ -192,7 +238,7 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
             .build()?;
         prompt!(client)
     } else {
-        let key = setting("PERON_API_KEY", "");
+        let key = cfg.key;
         ensure!(!key.is_empty(), "Isi PERON_API_KEY untuk mode api");
         let client: openai::CompletionsClient = openai::Client::builder()
             .api_key(&key)
@@ -201,7 +247,7 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
             .completions_api();
         prompt!(client)
     };
-    let text = response.output.trim();
+    let text = response.0.trim();
     ensure!(!text.is_empty(), "Respons model kosong");
     let reply = if edit {
         save_profile(text)?;
@@ -209,7 +255,7 @@ async fn ask(cfg: Config, input: String, mut history: Vec<Message>) -> Result<(R
     } else {
         Reply::plain(text)
     };
-    Ok((reply, response.total_usage.total_tokens))
+    Ok((reply, response.1))
 }
 
 #[tokio::main]
@@ -240,7 +286,43 @@ async fn start() -> Result<()> {
     if input.is_empty() {
         ui::dashboard(config).await
     } else {
-        ask(config, input, vec![]).await?.0.print();
+        ask(None, config, input, vec![]).await?.0.print();
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn stream_chat() -> Result<()> {
+    use axum::{Json, Router, routing::post};
+    use serde_json::{Value, json};
+    for api in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let app=Router::new().route(if api{"/chat/completions"}else{"/api/chat"},post(move |Json(body):Json<Value>| async move {
+            assert_eq!(body["stream"],true);
+            if api {
+                let chunk=json!({"id":"id","model":"demo","created":1,"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Halo"},"finish_reason":null}]});
+([("content-type","text/event-stream")],                format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+            }else{
+([("content-type","application/x-ndjson")],                format!("{}\n",json!({"model":"demo","created_at":"2026-01-01T00:00:00Z","done":true,"message":{"role":"assistant","content":"Halo","thinking":"secret"},"eval_count":1,"prompt_eval_count":2})))
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg = Config {
+            provider: if api { "api" } else { "ollama" }.into(),
+            model: "demo".into(),
+            key: "fixture".into(),
+            url,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (answer, usage) = ask(Some(tx), cfg, "hi".into(), vec![]).await?;
+        assert_eq!(answer.text, "Halo");
+        if !api {
+            assert_eq!(usage, 3);
+        }
+        assert!(matches!(rx.try_recv(),Ok(Progress::Text(s)) if s=="Halo"));
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+    Ok(())
 }

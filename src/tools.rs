@@ -8,7 +8,7 @@ use std::{net::IpAddr, time::Duration};
 
 macro_rules! tool {
  ($kind:ident,$name:literal,$desc:literal,[$($key:literal),*])=>{
- pub struct $kind;
+ pub struct $kind(pub Option<crate::Events>);
  impl Tool for $kind{
  const NAME:&'static str=$name;
  type Error=std::io::Error;
@@ -20,7 +20,11 @@ macro_rules! tool {
  })}
  }
  async fn call(&self,args:Value)->Result<String,Self::Error>{
- Ok(execute($name,args).await.unwrap_or_else(|e|format!("Tool error: {e}")))
+ let report=|state:&str| if let Some(tx)=&self.0 {let _=tx.send(crate::Progress::Tool(format!("{} · {state}",$name)));};
+ report("mulai");
+ let result=execute($name,args).await;
+ report(if result.is_ok(){"selesai"}else{"gagal"});
+ Ok(result.unwrap_or_else(|e|format!("Tool error: {e}")))
  }
  }
  };

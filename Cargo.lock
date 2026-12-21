@@ -1386,6 +1386,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "dotenvy",
+ "futures-util",
  "ratatui",
  "reqwest",
  "rig-core",
