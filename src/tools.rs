@@ -42,7 +42,8 @@ tool!(
     "Delete all reminders at HH:MM",
     ["time"]
 );
-tool!(Web, "web_search", "Search the web with Bing", ["query"]);
+mod web;
+pub use web::Web;
 tool!(
     News,
     "news_search",
@@ -95,15 +96,14 @@ async fn execute(name: &str, args: Value) -> Result<String> {
                 "h1,h2,p,li",
             ));
         }
-        _ => {
-            let (base, selector) = if name == "news_search" {
-                ("https://news.google.com/rss/search", "item title")
-            } else {
-                ("https://www.bing.com/search", ".b_algo h2,.b_algo p")
-            };
-            let url = Url::parse_with_params(base, &[("q", arg("query")?)])?;
-            return Ok(extract(&fetch(url, false).await?, selector));
+        "news_search" => {
+            let url = Url::parse_with_params(
+                "https://news.google.com/rss/search",
+                &[("q", arg("query")?)],
+            )?;
+            return Ok(extract(&fetch(url, false).await?, "item title"));
         }
+        _ => anyhow::bail!("Unknown tool"),
     };
     Ok(serde_json::to_string(&items)?)
 }

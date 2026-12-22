@@ -20,6 +20,8 @@ const ALL: &[Entry] = &[
     ("/profile", "[teks] · lihat atau ubah profil"),
     ("/clear", "Bersihkan percakapan"),
     ("/session", "Lihat ringkasan sesi"),
+    ("/new", "Kembali ke beranda · chat baru"),
+    ("/forget", "Hapus sesi aktif dari perangkat"),
     ("/history", "Riwayat input sesi ini"),
 ];
 

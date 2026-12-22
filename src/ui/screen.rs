@@ -77,12 +77,60 @@ fn welcome(f: &mut Frame, area: Rect) {
 
 #[derive(Default)]
 pub(super) struct Buttons {
+    cards: Vec<Rect>,
     bar: Rect,
     chat: bool,
     pub page_step: u16,
 }
 
 impl Buttons {
+    pub fn session(&self, mouse: event::MouseEvent) -> Option<u8> {
+        if mouse.kind != event::MouseEventKind::Down(event::MouseButton::Left) {
+            return None;
+        }
+        self.cards
+            .iter()
+            .position(|r| r.contains(Position::new(mouse.column, mouse.row)))
+            .map(|i| 6 + i as u8)
+    }
+
+    fn home(&mut self, f: &mut Frame, area: Rect, cards: &[sessions::Card]) {
+        if cards.is_empty() || area.height < 3 {
+            welcome(f, area);
+            return;
+        }
+        let count = cards.len().min(usize::from(area.height / 3));
+        let h = count as u16 * 3;
+        let intro = area.height - h;
+        let target = centered(area, area.width.min(68), h + intro.min(9));
+        if intro >= 3 {
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::from("Lanjutkan percakapan".fg(MINT).bold()),
+                    Line::from("Klik sesi atau ketik pesan baru".fg(MUTED)),
+                ])
+                .centered(),
+                Rect::new(target.x, target.y + (intro.min(9) - 3) / 2, target.width, 2),
+            );
+        }
+        for (i, c) in cards.iter().take(count).enumerate() {
+            let rect = Rect::new(
+                target.x,
+                target.bottom() - h + i as u16 * 3,
+                target.width,
+                3,
+            );
+            let title = if rect.width >= 43 {
+                format!(" F{}  ·  {}  ·  {} jawaban ", i + 6, c.updated, c.count)
+            } else {
+                format!(" F{}  ·  {} ", i + 6, c.updated)
+            };
+            let inner = card(f, rect, Line::from(title.fg(LILAC).bold()), EDGE);
+            f.render_widget(Line::from(format!("  {}", c.title).fg(TEXT)), inner);
+            self.cards.push(rect);
+        }
+    }
+
     // Keep the hit area in terminal cells, using the actual rendered border.
     fn render(&mut self, f: &mut Frame, border: Rect, chat: bool) {
         let width = if chat { 13 } else { 7 };
@@ -311,6 +359,7 @@ fn picker(
 }
 
 pub(super) struct View<'a> {
+    pub cards: &'a [sessions::Card],
     pub log: Vec<Line<'static>>,
     pub input: &'a editor::Editor,
     pub popup: Option<Popup<'a>>,
@@ -394,7 +443,7 @@ impl View<'_> {
         let selected = self.selected.filter(|_| !self.commands.is_empty());
         if self.log.is_empty() {
             if self.popup.is_none() && selected.is_none() {
-                welcome(f, chat);
+                buttons.home(f, chat, self.cards);
             }
         } else {
             let para = Paragraph::new(self.log).wrap(Wrap { trim: false });
@@ -435,7 +484,8 @@ impl View<'_> {
         } else if main.width < 76 {
             "F1 Bantuan   F2 Pengaturan   F3 Model   F4 Sesi".to_owned()
         } else {
-            "F1 Bantuan   F2 Pengaturan   F3 Model   F4 Sesi   Ctrl+Q Keluar".to_owned()
+            "F1 Bantuan   F2 Pengaturan   F3 Model   F4 Sesi   /new Beranda   Ctrl+Q Keluar"
+                .to_owned()
         };
         let extra = if main.width as usize >= hints.len() + self.rail.len() + 3 {
             self.rail

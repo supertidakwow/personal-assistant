@@ -138,7 +138,7 @@ JSON tanpa dekorasi. Kesalahan perintah sekali jalan dikirim ke stderr.
 - Ketik `/` untuk membuka menu mengambang dan pilih dengan ↑↓. Kolom chat menampilkan pratinjau. Enter, Tab, atau → melengkapi perintah yang masih sebagian. Tambahkan argumen jika perlu, lalu tekan Enter untuk menjalankan. Jika sudah diketik lengkap, Enter langsung menjalankan perintah. Esc menutup menu. `/help` menampilkan daftar perintah. Salah ketik perintah tidak dikirim ke AI.
 - ↑↓ menelusuri 100 input terakhir di memori sesi. `/history` dan `/list` membuka panel sementara. Esc kembali, PgUp/PgDn menggulir.
 - Jawaban chat mengalir sebagai teks dan ditata sebagai Markdown setelah selesai. Esc membatalkan permintaan. Tindakan alat yang sudah dijalankan bisa tetap berlaku. Periksa `/list` jika perlu.
-- Ctrl+L atau `/clear` membersihkan percakapan dan konteks AI saat idle. Riwayat input tetap tersedia hingga keluar dengan Ctrl+Q atau Ctrl+C.
+- Ctrl+L, `/clear`, atau `/new` membuka beranda dan mengosongkan konteks AI saat idle. Sesi yang telah disimpan tetap tersedia. Riwayat input tetap tersedia hingga keluar dengan Ctrl+Q atau Ctrl+C.
 - Gulir dengan roda mouse atau klik `[▲]` dan `[▼]`. Di chat, tombol muncul di kanan atas saat pesan melebihi tinggi layar. Klik `[End]` untuk kembali ke pesan terbaru. PgUp/PgDn dan End juga bisa dipakai.
 - Saat panel atau menu `/` terbuka, roda mouse dan tombol di tepi bawah menggerakkan pilihan atau menggulir isi panel. Enter mengonfirmasi pilihan. Di Windows Terminal, tahan Shift saat menyeleksi teks dengan mouse.
 - Secara bawaan konteks AI menyimpan dua pasang pesan terakhir. Perintah sekali jalan melewati wizard dan mengembalikan hasil lengkap.
@@ -153,7 +153,20 @@ Di **/settings → Chat & tampilan**, ubah perilaku pesan berikutnya.
 - `PERON_CHAT_TOOLS` mengatur penggunaan alat AI. Saat nonaktif, perintah lokal seperti `/remind` tetap tersedia.
 - `PERON_CHAT_DETAILS` mengatur statistik per jawaban. Waktu dihitung dari pengiriman sampai teks pertama terlihat dan sampai jawaban lengkap. Token ditampilkan jika penyedia melaporkannya.
 
-Selain tiga alat pengingat, model dapat mencari web lewat Bing, membaca
+### Melanjutkan percakapan
+
+Setelah jawaban berhasil, buka `/new` atau jalankan ulang Peron dari folder yang sama. Klik kartu di beranda atau tekan F6, F7, atau F8 untuk membuka sesi terbaru hingga terlama. Ketik langsung di beranda untuk mulai chat baru. F4 tetap menampilkan statistik sesi aktif.
+
+Secara bawaan Peron menyimpan **tiga sesi terakhir** di SQLite lokal tanpa enkripsi. Sesi keempat menggantikan yang paling lama tidak digunakan. Isi kartu berasal dari pertanyaan pertama. Hanya pasangan pertanyaan dan jawaban chat yang selesai, nama model, dan waktu yang disimpan. Hindari mengetik rahasia di chat. Saat melanjutkan, konteks mengikuti batas `PERON_CHAT_CONTEXT` dan dikirim ke penyedia aktif saat kamu bertanya lagi.
+
+- `/forget` menghapus sesi yang sedang dibuka dari SQLite. Riwayat input di memori tetap ada sampai keluar.
+- Untuk menyembunyikan kartu dan menghentikan penyimpanan, nonaktifkan **F2 → Chat & tampilan → Simpan sesi lokal** atau atur `PERON_CHAT_SAVE=false`. Sesi lama tetap di database.
+
+### Pencarian web
+
+Saat model meminta pencarian, Peron mengirim kueri ke Bing. Jika gagal atau tidak ada hasil yang cocok, Peron mencoba DuckDuckGo. Setiap mesin mendapat waktu hingga lima detik. Peron menyaring hasil berdasarkan kata kunci, menghapus tautan ganda, dan mengirim maksimal lima judul, cuplikan, serta URL ke model. Kueri yang sama dalam satu jawaban memakai hasil sebelumnya. Model diminta menyertakan tautan pendukung. Periksa sumber sebelum mengandalkan jawabannya.
+
+Selain tiga alat pengingat dan pencarian web, model dapat membaca
 Google News, meminta harga Yahoo Finance (misalnya IHSG atau BBCA.JK),
 dan membaca halaman HTTPS publik. Ketersediaan bergantung pada jaringan
 dan format situs. Pembaca halaman hanya menerima domain dengan IPv4 publik
@@ -167,7 +180,7 @@ asli, model lokal, atau layanan web eksternal.
 ## SQLite dan layanan pengingat Windows
 
 Jalankan Peron dari folder proyek. Database lokal `reminder/peron.sqlite3`
-menyimpan pengingat dan waktu pengirimannya. SQLite sudah disertakan lewat
+menyimpan pengingat, preferensi, dan sesi chat lokal. SQLite sudah disertakan lewat
 `rusqlite`. Saat database pertama kali dibuat, Peron mengimpor
 `reminder/reminders.json` satu kali dan mempertahankan berkas aslinya.
 Jika ada data tidak valid, perbaiki JSON lalu coba lagi. Seluruh impor

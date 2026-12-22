@@ -29,6 +29,20 @@ pub async fn dashboard(cfg: Config, first: bool) -> Result<()> {
     result
 }
 
+fn open_sessions(log: &mut Vec<Line<'static>>) -> Option<sessions::Sessions> {
+    if setting("PERON_CHAT_SAVE", "true") == "true" {
+        match peron::database::open("reminder/peron.sqlite3").and_then(sessions::Sessions::open) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log.extend(Level::Warning.lines(&format!("Penyimpanan chat tidak tersedia. {e}")));
+                None
+            }
+        }
+    } else {
+        None
+    }
+}
+
 async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: bool) -> Result<()> {
     // Initialize TLS off the UI thread. No provider request until needed.
     tokio::spawn(async {
@@ -37,6 +51,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut store = reminders::Store::open()?;
     let color = status::colors_enabled();
     let mut log = Vec::new();
+    let mut sessions = open_sessions(&mut log);
     let mut preferences: Option<preferences::Preferences> = None;
     let mut wizard = first.then(|| wizard::Wizard::new(&cfg, "/setup"));
     let mut rail_error = None;
@@ -58,6 +73,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut partial = String::new();
     let mut start = Instant::now();
     let mut first_text = None;
+    let mut search = None;
     let mut action = String::new();
     loop {
         #[cfg(windows)]
@@ -127,7 +143,11 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     }
                     partial.push_str(&text);
                 }
-                Progress::Tool(state) => log.extend(Level::Info.lines(&state)),
+                Progress::Search(q) => search = Some(format!("Mencari · {q}")),
+                Progress::Tool(state) => {
+                    search = None;
+                    log.extend(Level::Info.lines(&state));
+                }
             }
         }
         if finished {
@@ -148,6 +168,11 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     let text = reply.text;
                     tokens += usage;
                     if reply.level.is_none() && !question.starts_with('/') {
+                        if let Some(s) = &mut sessions
+                            && let Err(e) = s.append(&question, &text, &cfg.model)
+                        {
+                            log.extend(Level::Warning.lines(&format!("Chat gagal disimpan. {e}")));
+                        }
                         history.extend([Message::user(question), Message::assistant(&text)]);
                         history.drain(..history.len().saturating_sub(preferences::context_limit()));
                     }
@@ -196,6 +221,8 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             let elapsed = start.elapsed();
             let stage = if !cancelable {
                 action.as_str()
+            } else if let Some(label) = &search {
+                label.as_str()
             } else if partial.is_empty() {
                 "Menunggu model"
             } else {
@@ -278,6 +305,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
         let provider = cfg.provider_label();
         term.draw(|frame| {
             View {
+                cards: sessions.as_ref().map_or(&[], |s| s.cards.as_slice()),
                 log: display,
                 input: &input,
                 popup,
@@ -321,6 +349,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 input.insert(&s);
                 continue;
             }
+            Event::Mouse(mouse) if let Some(n) = buttons.session(mouse) => KeyCode::F(n).into(),
             Event::Mouse(mouse) => {
                 let Some(code) = buttons.key(mouse) else {
                     continue;
@@ -376,6 +405,9 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     let w = wizard.take().unwrap();
                     if cfg.provider != w.cfg.provider || cfg.url != w.cfg.url {
                         history.clear();
+                        if let Some(s) = &mut sessions {
+                            s.active = None;
+                        }
                     }
                     cfg = w.cfg;
                     let where_saved = if w.sync_env {
@@ -418,6 +450,11 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             let next = p.key(key);
             match next {
                 Action::Stay => (),
+                Action::StorageChanged => {
+                    if sessions.is_some() != (setting("PERON_CHAT_SAVE", "true") == "true") {
+                        sessions = open_sessions(&mut log);
+                    }
+                }
                 Action::Close => {
                     history.drain(..history.len().saturating_sub(preferences::context_limit()));
                     preferences = None;
@@ -475,6 +512,37 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             }
             continue;
         }
+        if let KeyCode::F(n @ 6..=8) = key.code
+            && !busy
+            && log.is_empty()
+            && !menu
+            && let Some(s) = &mut sessions
+            && usize::from(n - 6) < s.cards.len()
+        {
+            match s.resume(usize::from(n - 6)) {
+                Ok(turns) => {
+                    history.clear();
+                    let limit = preferences::context_limit();
+                    for turn in turns {
+                        log.push(Line::from(" ● Kamu ".fg(LILAC).bold()));
+                        log.extend(turn.question.lines().map(|l| Line::raw(format!("  {l}"))));
+                        log.push(Line::from(vec![
+                            " ◆ Peron ".fg(MINT).bold(),
+                            turn.model.fg(MUTED),
+                        ]));
+                        log.extend(markdown::render(&turn.answer));
+                        log.push(Line::raw(""));
+                        history.extend([
+                            Message::user(turn.question),
+                            Message::assistant(turn.answer),
+                        ]);
+                        history.drain(..history.len().saturating_sub(limit));
+                    }
+                }
+                Err(e) => log.extend(Level::Warning.lines(&e.to_string())),
+            }
+            continue;
+        }
         if complete_command(&mut input, &choices, &mut completion, key) {
             scroll = 0;
             continue;
@@ -499,6 +567,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             KeyCode::Char('l') if ctrl && !busy => {
                 log.clear();
                 history.clear();
+                if let Some(s) = &mut sessions {
+                    s.active = None;
+                }
+                tokens = 0;
                 scroll = 0;
             }
             KeyCode::End if scroll > 0 => scroll = 0,
@@ -539,7 +611,21 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                         wizard = Some(wizard::Wizard::new(&cfg, &question));
                         continue;
                     }
-                    "/clear" => {
+                    "/forget" if sessions.as_ref().is_none_or(|s| s.active.is_none()) => {
+                        log.extend(Level::Info.lines("Tidak ada sesi tersimpan yang sedang dibuka. Gunakan /new untuk kembali ke beranda."));
+                        continue;
+                    }
+                    "/new" | "/clear" | "/forget" => {
+                        if let Some(s) = &mut sessions {
+                            if question == "/forget"
+                                && let Err(e) = s.forget()
+                            {
+                                log.extend(Level::Error.lines(&e.to_string()));
+                                continue;
+                            }
+                            s.active = None;
+                        }
+                        tokens = 0;
                         log.clear();
                         history.clear();
                         continue;
@@ -604,6 +690,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 rx = receiver;
                 cancelable = !question.starts_with('/');
                 start = Instant::now();
+                search = None;
                 first_text = None;
                 if !cancelable {
                     action = question
@@ -633,7 +720,7 @@ fn help_panel() -> Vec<Line<'static>> {
         Line::raw("  /  Cari perintah    ↑↓  Pilih    Tab  Isi"),
         Line::raw("  Ctrl+J  Baris baru    Ctrl+L  Bersihkan chat"),
         Line::raw("  Roda mouse atau PgUp/PgDn  Gulir    End  Terbaru"),
-        Line::raw("  Esc  Batal    Ctrl+Q  Keluar"),
+        Line::raw("  /new  Beranda    Esc  Batal    Ctrl+Q  Keluar"),
         Line::raw(""),
     ];
     lines.extend(
@@ -793,6 +880,7 @@ fn compact_layout() {
         input.insert("halo\n世界");
         term.draw(|f| {
             View {
+                cards: &[],
                 log: vec![],
                 input: &input,
                 popup: None,

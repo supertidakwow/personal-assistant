@@ -64,7 +64,7 @@ struct Field {
     default: &'static str,
     help: &'static str,
 }
-const FIELDS: [Field; 10] = [
+const FIELDS: [Field; 11] = [
     Field {
         name: "PERON_MEETING_AUDIO",
         label: "Suara peserta",
@@ -124,6 +124,12 @@ const FIELDS: [Field; 10] = [
         label: "Statistik jawaban",
         default: "true",
         help: "Tampilkan model, waktu respons, dan token pada jawaban baru.",
+    },
+    Field {
+        name: "PERON_CHAT_SAVE",
+        label: "Simpan sesi lokal",
+        default: "true",
+        help: "Simpan tiga sesi terbaru di SQLite. Jika dimatikan, sesi lama tetap tersimpan dan kartu disembunyikan.",
     },
 ];
 pub fn context_limit() -> usize {
@@ -216,6 +222,7 @@ pub enum Action {
     Close,
     Ai(bool),
     CustomApi,
+    StorageChanged,
     Service(&'static str),
 }
 impl Preferences {
@@ -396,6 +403,9 @@ impl Preferences {
                             "rekaman"
                         }
                     );
+                    if f.name == "PERON_CHAT_SAVE" {
+                        return Ok(Action::StorageChanged);
+                    }
                 }
             },
             _ if self.page == Edit => {
