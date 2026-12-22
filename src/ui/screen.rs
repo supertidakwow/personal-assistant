@@ -186,7 +186,7 @@ pub(super) struct Popup<'a> {
 }
 
 impl Popup<'_> {
-    fn draw(mut self, f: &mut Frame, area: Rect, buttons: &mut Buttons) {
+    pub(super) fn draw(mut self, f: &mut Frame, area: Rect, buttons: &mut Buttons) {
         let title = self.lines.remove(0).to_string();
         let panel = self.offset.is_some();
         let w = area
@@ -221,7 +221,15 @@ impl Popup<'_> {
         let max = total.saturating_sub(body_area.height);
         let top = if let Some(offset) = self.offset {
             *offset = (*offset).min(max);
-            *offset
+            if self.choices {
+                focus
+                    .unwrap_or(0)
+                    .saturating_sub(1)
+                    .saturating_add(*offset)
+                    .min(max)
+            } else {
+                *offset
+            }
         } else if !self.choices {
             *self.form_scroll = (*self.form_scroll).min(max);
             *self.form_scroll
@@ -246,7 +254,7 @@ impl Popup<'_> {
         if self.editing {
             editor(f, inner, &self.field, None, true);
         } else {
-            let hint = if panel && max > 0 {
+            let hint = if panel && !self.choices && max > 0 {
                 format!(" ↑↓ Geser · Esc Tutup   {}/{}", top + 1, max + 1)
             } else {
                 self.field.text

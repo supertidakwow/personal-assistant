@@ -2,6 +2,7 @@ use super::*;
 use crate::recording::Recording;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::prelude::*;
+mod results;
 mod screen;
 use screen::{LILAC, MINT, MUTED, Popup, View};
 use std::time::{Duration, Instant};
@@ -59,6 +60,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut history = Vec::new();
     let mut tokens = 0;
     let mut completion = Some(0usize);
+    let mut results: Option<results::Results> = None;
     let mut panel: Option<Vec<Line<'static>>> = None;
     let mut form_scroll = u16::MAX;
     let mut panel_offset = 0u16;
@@ -73,7 +75,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut partial = String::new();
     let mut start = Instant::now();
     let mut first_text = None;
-    let mut search = None;
+    let mut tool_activity = None;
     let mut action = String::new();
     loop {
         #[cfg(windows)]
@@ -143,10 +145,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     }
                     partial.push_str(&text);
                 }
-                Progress::Search(q) => search = Some(format!("Mencari · {q}")),
-                Progress::Tool(state) => {
-                    search = None;
-                    log.extend(Level::Info.lines(&state));
+                Progress::Activity(label) => tool_activity = Some(label),
+                Progress::Tool(level, status) => {
+                    tool_activity = None;
+                    log.extend(level.lines(&status));
                 }
             }
         }
@@ -221,7 +223,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             let elapsed = start.elapsed();
             let stage = if !cancelable {
                 action.as_str()
-            } else if let Some(label) = &search {
+            } else if let Some(label) = &tool_activity {
                 label.as_str()
             } else if partial.is_empty() {
                 "Menunggu model"
@@ -234,6 +236,14 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 elapsed.as_secs_f32(),
                 if cancelable { " · Esc Batal" } else { "" }
             )
+        } else if input.text.starts_with("/search ") {
+            " /search topik · Enter Cari ".into()
+        } else if input.text.starts_with("/news ") {
+            " /news topik · Enter Cari berita ".into()
+        } else if input.text.starts_with("/finance ") {
+            " /finance IHSG atau BBCA.JK ".into()
+        } else if input.text.starts_with("/browse ") {
+            " /browse https://… · Enter Baca ".into()
         } else if input.text.starts_with("/remind ") {
             " /remind HH:MM pesan · Enter Simpan ".into()
         } else if input.text.starts_with("/delete ") {
@@ -263,7 +273,11 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             ]));
             display.extend(partial.lines().map(|l| Line::raw(format!("  {l}"))));
         }
-        let popup = if let Some(w) = wizard.as_mut() {
+        let loading = results.as_ref().is_some_and(results::Results::pending);
+        let popup = if let Some(r) = results.as_mut() {
+            r.poll().await;
+            Some(r.popup(&mut form_scroll))
+        } else if let Some(w) = wizard.as_mut() {
             let (lines, field) = w.view();
             Some(Popup {
                 lines,
@@ -315,7 +329,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 model: &cfg.model,
                 recording: &rec,
                 rail: &rail,
-                busy,
+                busy: busy || loading,
                 activity,
                 scroll: &mut scroll,
                 color,
@@ -335,6 +349,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             continue;
         }
         let key = match event::read()? {
+            Event::Paste(_) if results.is_some() => continue,
             Event::Paste(s) => {
                 if let Some(w) = wizard.as_mut() {
                     w.paste(&s);
@@ -362,7 +377,12 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     };
                     continue;
                 }
-                if panel.is_none() && wizard.is_none() && preferences.is_none() && !menu {
+                if results.is_none()
+                    && panel.is_none()
+                    && wizard.is_none()
+                    && preferences.is_none()
+                    && !menu
+                {
                     let step = if matches!(mouse.kind, event::MouseEventKind::Down(_)) {
                         buttons.page_step
                     } else {
@@ -393,6 +413,14 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
         }
         form_scroll = u16::MAX;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(r) = results.as_mut()
+            && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c')))
+        {
+            if r.key(key.code) {
+                results = None;
+            }
+            continue;
+        }
         if let Some(w) = wizard.as_mut()
             && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c')))
         {
@@ -594,6 +622,14 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 let question = input.submit();
                 scroll = 0;
                 panel_offset = 0;
+                if question
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(tools::network)
+                {
+                    results = Some(results::Results::start(&question));
+                    continue;
+                }
                 match question.as_str() {
                     "/help" => {
                         panel = Some(help_panel());
@@ -690,7 +726,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 rx = receiver;
                 cancelable = !question.starts_with('/');
                 start = Instant::now();
-                search = None;
+                tool_activity = None;
                 first_text = None;
                 if !cancelable {
                     action = question
@@ -831,7 +867,8 @@ fn selection(
         index.is_some_and(|i| !choices.is_empty() && choices[i % choices.len()].0 == input.text);
     (
         exact,
-        matches!(input.text.as_str(), "/remind" | "/delete" | "/transcribe"),
+        tools::network(&input.text)
+            || matches!(input.text.as_str(), "/remind" | "/delete" | "/transcribe"),
     )
 }
 
@@ -939,6 +976,10 @@ fn slash_selection_fills_editor_before_submission() {
     for (prefix, expected) in [
         ("/remind", "/remind "),
         ("/del", "/delete "),
+        ("/news", "/news "),
+        ("/search", "/search "),
+        ("/finance", "/finance "),
+        ("/browse", "/browse "),
         ("/trans", "/transcribe "),
     ] {
         input.replace(prefix.into());

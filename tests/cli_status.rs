@@ -38,6 +38,7 @@ fn local_commands_ignore_invalid_ai_settings() {
         Command::new(env!("CARGO_BIN_EXE_peron"))
             .current_dir(dir.path())
             .env("PERON_PROVIDER", "broken")
+            .env("PERON_CHAT_TOOLS", "false")
             .env("PERON_BASE_URL", "not a url")
             .arg(cmd)
             .output()
@@ -52,6 +53,21 @@ fn local_commands_ignore_invalid_ai_settings() {
     ] {
         let result = run(cmd);
         assert!(result.status.success(), "{cmd} {:?}", result.stderr);
+    }
+    for (cmd, hint) in [
+        ("/news", "Lengkapi"),
+        ("/search lebih deep lagi", "spesifik"),
+        ("/browse http://localhost", "HTTPS"),
+        ("/finance ../test", "simbol"),
+    ] {
+        let out = run(cmd);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(hint),
+            "{cmd} {:?}",
+            out.stderr
+        );
     }
     let missing = run("/transcribe missing.flac");
     assert!(!missing.status.success());

@@ -64,6 +64,7 @@ pub struct Reply {
     // Preserve machine-readable output when piped to another program.
     pub checks: Vec<(Level, String)>,
     pub raw: Option<String>,
+    pub hits: Vec<crate::tools::Hit>,
 }
 
 impl Reply {
@@ -73,6 +74,7 @@ impl Reply {
             text: text.into(),
             checks: vec![],
             raw: None,
+            hits: vec![],
         }
     }
     pub fn plain(text: impl Into<String>) -> Self {
@@ -81,6 +83,7 @@ impl Reply {
             text: text.into(),
             checks: vec![],
             raw: None,
+            hits: vec![],
         }
     }
     pub fn print(self) {

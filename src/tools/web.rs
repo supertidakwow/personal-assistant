@@ -1,5 +1,10 @@
-use super::*;
+use super::{Hit, error, http, types};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::Url;
+use rig::{completion::ToolDefinition, tool::Tool};
+use scraper::{Html, Selector};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -38,15 +43,11 @@ impl Tool for Web {
         }
     }
     async fn call(&self, args: Value) -> Result<String, Self::Error> {
-        let q = args["query"]
-            .as_str()
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let q = types::clean(args["query"].as_str().unwrap_or(""));
         let key = q.to_lowercase();
         if q.len() > 512 || terms(&key).is_empty() {
             self.notify(crate::Progress::Tool(
+                crate::Level::Warning,
                 "Pencarian perlu topik yang lebih spesifik.".into(),
             ));
             return Ok("No search performed. Use a short query with the complete subject from conversation, not an initial or generic follow-up.".into());
@@ -54,22 +55,25 @@ impl Tool for Web {
         let cache = self.queries.lock().unwrap().entry(key).or_default().clone();
         Ok(cache
             .get_or_init(|| async {
-                self.notify(crate::Progress::Search(q.clone()));
-                let (status, answer) = match search(&q).await {
+                self.notify(crate::Progress::Activity(format!("Mencari · {q}")));
+                let (level, status, answer) = match search(&q).await {
                     Ok(hits) if hits.is_empty() => (
+                        crate::Level::Info,
                         "Tidak ada hasil relevan".into(),
                         "No relevant results. Do not cite or repeat this search.".into(),
                     ),
                     Ok(hits) => (
+                        crate::Level::Info,
                         format!("{} hasil web", hits.len()),
                         serde_json::to_string(&hits).unwrap(),
                     ),
-                    Err(_) => (
-                        "Pencarian gagal".into(),
+                    Err(e) => (
+                        crate::Level::Warning,
+                        format!("Pencarian gagal · {e}"),
                         "Search unavailable. Do not claim web verification.".into(),
                     ),
                 };
-                self.notify(crate::Progress::Tool(format!("{status} · {q}")));
+                self.notify(crate::Progress::Tool(level, format!("{status} · {q}")));
                 answer
             })
             .await
@@ -77,7 +81,7 @@ impl Tool for Web {
     }
 }
 
-fn terms(text: &str) -> Vec<&str> {
+pub(super) fn terms(text: &str) -> Vec<&str> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|t| {
             t.chars().count() > 1
@@ -106,13 +110,6 @@ fn terms(text: &str) -> Vec<&str> {
         .collect()
 }
 
-#[derive(serde::Serialize)]
-struct Hit {
-    title: String,
-    url: String,
-    snippet: String,
-}
-
 fn destination(link: &str) -> Option<Url> {
     let mut url = Url::parse("https://www.bing.com/").ok()?.join(link).ok()?;
     match url.domain()? {
@@ -129,13 +126,7 @@ fn destination(link: &str) -> Option<Url> {
         }
         _ => {}
     }
-    if url.scheme() != "https"
-        || url.domain().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
+    http::domain(&url).ok()?;
     url.set_fragment(None);
     Some(url)
 }
@@ -177,17 +168,30 @@ fn parse(html: &str, q: &str) -> Vec<Hit> {
             .chars()
             .take(350)
             .collect();
+        let title = types::clean(&title);
+        let snippet = types::clean(&snippet);
         let text = format!("{title} {snippet}").to_lowercase();
         let words = terms(&text);
         let score = keywords.iter().filter(|t| words.contains(t)).count();
         if title.is_empty() || score == 0 || score * 2 < keywords.len() {
             continue;
         }
+        let title_lower = title.to_lowercase();
+        if hits
+            .iter()
+            .any(|(_, h)| h.title.to_lowercase() == title_lower)
+        {
+            continue;
+        }
+        let heading = terms(&title_lower);
+        let rank = score + keywords.iter().filter(|t| heading.contains(t)).count() * 2;
         hits.push((
-            score,
+            rank,
             Hit {
                 title,
                 snippet,
+                publisher: None,
+                published: None,
                 url: url.to_string(),
             },
         ));
@@ -196,8 +200,12 @@ fn parse(html: &str, q: &str) -> Vec<Hit> {
     hits.into_iter().take(5).map(|(_, hit)| hit).collect()
 }
 
-async fn search(q: &str) -> Result<Vec<Hit>> {
-    search_with(q, async |url| fetch(url, false).await).await
+pub(super) async fn search(q: &str) -> Result<Vec<Hit>> {
+    ensure!(
+        !terms(&q.to_lowercase()).is_empty(),
+        "Gunakan topik yang lebih spesifik."
+    );
+    search_with(q, http::provider).await
 }
 
 async fn search_with(
@@ -205,23 +213,35 @@ async fn search_with(
     mut load: impl AsyncFnMut(Url) -> Result<String>,
 ) -> Result<Vec<Hit>> {
     let mut reached = false;
+    let mut errors = vec![];
     for engine in [
         "https://www.bing.com/search",
         "https://html.duckduckgo.com/html/",
     ] {
         let url = Url::parse_with_params(engine, &[("q", q)])?;
-        if let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(5), load(url)).await {
-            let hits = parse(&body, q);
-            if !hits.is_empty() {
-                return Ok(hits);
+        match error::limit(5, load(url)).await {
+            Err(e) => errors.push(e.to_string()),
+            Ok(body) if types::blocked(&body) => {
+                errors.push("Verifikasi CAPTCHA diperlukan.".into())
             }
-            reached |= body.contains("b_algo")
-                || body.contains("result__")
-                || body.contains("b_no")
-                || body.contains("no-results");
+            Ok(body) => {
+                let hits = parse(&body, q);
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+                reached |= body.contains("b_algo")
+                    || body.contains("result__")
+                    || body.contains("b_no")
+                    || body.contains("no-results");
+                errors.push("Format hasil tidak dikenali.".into());
+            }
         }
     }
-    ensure!(reached, "Search unavailable");
+    ensure!(
+        reached,
+        "Bing dan DuckDuckGo gagal. {}",
+        error::summary(errors)
+    );
     Ok(vec![])
 }
 

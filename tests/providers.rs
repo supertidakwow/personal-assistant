@@ -20,7 +20,8 @@ async fn exercise(api: bool) {
  if !done{
  assert_eq!(body["tools"].as_array().unwrap().len(),7);
  let args=json!({"time":"14:30","message":"demo"});
- msg=json!({"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"set_reminder","arguments":if api{Value::String(args.to_string())}else{args}}}]});
+ let calls=["call_1","call_2"].map(|id|json!({"id":id,"type":"function","function":{"name":"set_reminder","arguments":if api{Value::String(args.to_string())}else{args.clone()}}}));
+ msg=json!({"role":"assistant","content":"","tool_calls":calls});
  }else{assert!(last.to_string().contains("demo"));}
  Json(if api{json!({"id":"demo","object":"chat.completion","created":1,"model":"test-model","choices":[{"index":0,"message":msg,"finish_reason":if done{"stop"}else{"tool_calls"}}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}})}else{
  json!({"model":"test-model","created_at":"2026-01-01T00:00:00Z","message":msg,"done":true})
@@ -58,6 +59,12 @@ async fn exercise(api: bool) {
         )
         .unwrap();
     assert_eq!(stored, ("14:30".into(), "demo".into()));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM reminders", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        1
+    );
 }
 #[tokio::test]
 async fn ollama() {

@@ -22,6 +22,10 @@ const ALL: &[Entry] = &[
     ("/session", "Lihat ringkasan sesi"),
     ("/new", "Kembali ke beranda · chat baru"),
     ("/forget", "Hapus sesi aktif dari perangkat"),
+    ("/search", "topik · cari di web"),
+    ("/news", "topik · berita terbaru"),
+    ("/finance", "simbol · harga terakhir"),
+    ("/browse", "URL · baca artikel HTTPS"),
     ("/history", "Riwayat input sesi ini"),
 ];
 

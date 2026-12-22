@@ -162,16 +162,37 @@ Secara bawaan Peron menyimpan **tiga sesi terakhir** di SQLite lokal tanpa enkri
 - `/forget` menghapus sesi yang sedang dibuka dari SQLite. Riwayat input di memori tetap ada sampai keluar.
 - Untuk menyembunyikan kartu dan menghentikan penyimpanan, nonaktifkan **F2 → Chat & tampilan → Simpan sesi lokal** atau atur `PERON_CHAT_SAVE=false`. Sesi lama tetap di database.
 
-### Pencarian web
+### Tujuh alat yang bisa dipakai tanpa AI
 
-Saat model meminta pencarian, Peron mengirim kueri ke Bing. Jika gagal atau tidak ada hasil yang cocok, Peron mencoba DuckDuckGo. Setiap mesin mendapat waktu hingga lima detik. Peron menyaring hasil berdasarkan kata kunci, menghapus tautan ganda, dan mengirim maksimal lima judul, cuplikan, serta URL ke model. Kueri yang sama dalam satu jawaban memakai hasil sebelumnya. Model diminta menyertakan tautan pendukung. Periksa sumber sebelum mengandalkan jawabannya.
+Ketik perintah di dashboard atau jalankan dari terminal. Perintah eksplisit tetap tersedia saat `PERON_CHAT_TOOLS=false`. Jika belum menyiapkan AI, tekan Esc di layar setup atau gunakan mode sekali jalan. Empat alat jaringan memerlukan internet dan tidak memerlukan kunci API.
 
-Selain tiga alat pengingat dan pencarian web, model dapat membaca
-Google News, meminta harga Yahoo Finance (misalnya IHSG atau BBCA.JK),
-dan membaca halaman HTTPS publik. Ketersediaan bergantung pada jaringan
-dan format situs. Pembaca halaman hanya menerima domain dengan IPv4 publik
-di port 443, tanpa pengalihan, maksimal 2 MB. Periksa hasil tindakan model
-dengan `/list` terutama setelah membaca konten eksternal.
+| Perintah | Hasil |
+| --- | --- |
+| `/search B.J. Habibie` | Maksimal lima judul, cuplikan, dan tautan dari Bing atau DuckDuckGo |
+| `/news teknologi Indonesia` | Maksimal lima berita dari Google News atau Bing News dengan penerbit dan waktu jika tersedia |
+| `/finance BBCA.JK` | Harga terakhir, mata uang, perubahan, persentase, dan waktu dari Yahoo Finance |
+| `/browse https://www.rust-lang.org/` | Judul, domain, alamat tujuan, dan teks utama artikel |
+| `/remind 14:30 Rapat tim` | Simpan pengingat sekali pakai ke SQLite |
+| `/list` | Tampilkan pengingat yang belum dikirim |
+| `/delete 14:30` | Hapus semua pengingat aktif pada jam itu dan tampilkan jumlahnya |
+
+```powershell
+peron /search "sejarah B.J. Habibie"
+peron /news "teknologi Indonesia"
+peron /finance IHSG
+peron /browse "https://www.rust-lang.org/"
+peron /finance BTC-USD | ConvertFrom-Json
+```
+
+Di panel pencarian, gunakan ↑↓ atau roda mouse untuk memilih hasil. Enter membaca artikel di Peron. PgUp/PgDn menggulir teks. Esc membatalkan permintaan, kembali ke hasil sebelumnya, atau menutup panel. Hasil perintah langsung tidak menjadi konteks model.
+
+Ketika stdout dialihkan, ketujuh perintah menghasilkan JSON. Pencarian dan pengingat menghasilkan array, harga dan artikel menghasilkan objek. Jika terjadi kesalahan, Peron menulis pesan ke stderr dan mengembalikan kode keluar gagal. Hasil pencarian kosong menghasilkan `[]`.
+
+- Kueri web dikirim ke Bing dan jika perlu DuckDuckGo. Berita memakai RSS dengan wilayah Indonesia. Peron menyaring duplikat dan mengurutkan berita berdasarkan kecocokan dan tanggal. Model menggunakan kembali hasil kueri web yang sama selama satu jawaban. Periksa tautan sumber sebelum mengandalkan jawaban.
+- Harga dapat tertunda. Gunakan simbol Yahoo seperti `AAPL`, `BBCA.JK`, `BTC-USD`, dan `USDIDR=X`, atau alias `IHSG`, `NASDAQ`, `DOW`, `DJI`, dan `S&P 500`. Peron mencoba endpoint Yahoo kedua saat yang pertama gagal. Data yang hilang ditampilkan sebagai `n/a` atau `null` di JSON.
+- Batas waktu setiap sumber pencarian dan harga lima detik, keseluruhan operasi jaringan maksimal 15 detik. Koneksi sementara yang gagal dapat dicoba sekali lagi. Peron tidak mencoba ulang sumber yang mengembalikan HTTP 403 atau 429.
+- Pembaca artikel menerima HTTPS port 443 dengan nama domain dan IPv4 publik. Peron memeriksa ulang tujuan pada setiap pengalihan, maksimal tiga kali. Batas unduhan 2 MB dan teks 6.000 karakter. PDF, halaman login, CAPTCHA, dan konten yang memerlukan JavaScript tidak didukung.
+- Perintah jaringan mengirim topik, simbol, atau URL ke layanan terkait. Hindari memasukkan rahasia. Ketersediaan sumber gratis bergantung pada jaringan dan format situs. Periksa tindakan model dengan `/list` setelah membaca konten eksternal.
 
 Tes integrasi menjalankan kedua protokol dengan server simulasi lokal,
 termasuk pemanggilan alat dan penyimpanan SQLite. Tes tidak memakai kunci

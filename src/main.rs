@@ -18,7 +18,7 @@ mod transcription;
 mod ui;
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
-use reminders::{Action, run};
+
 use rig::{
     client::Nothing,
     completion::{Message, Prompt},
@@ -72,8 +72,8 @@ use rig::{
 };
 enum Progress {
     Text(String),
-    Tool(String),
-    Search(String),
+    Tool(Level, String),
+    Activity(String),
 }
 type Events = tokio::sync::mpsc::UnboundedSender<Progress>;
 async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
@@ -86,6 +86,7 @@ async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
         return Ok((background::command(args).await?, 0));
     }
     match command {
+        cmd if tools::network(cmd) => Ok((tools::local(cmd, args).await?, 0)),
         "/transcribe" => {
             let path = std::path::PathBuf::from(args.trim().trim_matches('"'));
             let text = tokio::task::spawn_blocking(move || transcription::file(&path)).await??;
@@ -103,15 +104,7 @@ async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
             Ok((Reply::new(Level::Success, "Profil disimpan."), 0))
         }
         "/list" | "/delete" | "/remind" => {
-            let action = match command {
-                "/list" => Action::List,
-                "/delete" => Action::Remove(args),
-                _ => {
-                    let (t, m) = args.split_once(' ').context("/remind HH:MM pesan")?;
-                    Action::Set(t, m)
-                }
-            };
-            let items = run(action)?;
+            let items = tools::reminders::command(command, args)?;
             let (level, title) = match command {
                 "/list" if items.is_empty() => (Level::Info, "Belum ada pengingat."),
                 "/list" => (Level::Info, "Pengingat aktif"),
@@ -122,6 +115,9 @@ async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
                 _ => (Level::Success, "Pengingat disimpan"),
             };
             let mut reply = Reply::new(level, title);
+            if command == "/delete" && !items.is_empty() {
+                reply.text = format!("{} pengingat dihapus", items.len());
+            }
             for r in &items {
                 reply.text.push_str(&format!("\n{}  {}", r.time, r.message));
             }
@@ -228,15 +224,7 @@ async fn ask(
             } else if !tools_enabled {
                 builder.build()
             } else {
-                builder
-                    .tool(tools::Set(events.clone()))
-                    .tool(tools::List(events.clone()))
-                    .tool(tools::Delete(events.clone()))
-                    .tool(tools::Web::new(events.clone()))
-                    .tool(tools::News(events.clone()))
-                    .tool(tools::Finance(events.clone()))
-                    .tool(tools::Browse(events.clone()))
-                    .build()
+                tools::register!(builder, events).build()
             };
             if let Some(tx) = events.filter(|_| !edit && stream_enabled) {
                 let mut stream = agent
@@ -360,17 +348,22 @@ async fn stream_chat() -> Result<()> {
         };
         let respond = move |Json(body): Json<Value>| async move {
             assert_eq!(body["stream"], true);
+            let done = body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
             if api {
+                let delta = if done {
+                    json!({"role":"assistant","content":"Halo"})
+                } else {
+                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"finance_lookup","arguments":json!({"symbol":""}).to_string()}}]})
+                };
                 let chunk = json!({
                     "id":"id","model":"demo","created":1,"object":"chat.completion.chunk",
-                    "choices":[{"index":0,"delta":{"role":"assistant","content":"Halo"},"finish_reason":null}]
+                    "choices":[{"index":0,"delta":delta,"finish_reason":if done {"stop"}else{"tool_calls"}}]
                 });
                 (
                     [("content-type", "text/event-stream")],
                     format!("data: {chunk}\n\ndata: [DONE]\n\n"),
                 )
             } else {
-                let done = body["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
                 let message = if done {
                     json!({"role":"assistant","content":"Halo","thinking":"secret"})
                 } else {
@@ -399,12 +392,11 @@ async fn stream_chat() -> Result<()> {
         assert_eq!(answer.text, "Halo");
         if !api {
             assert_eq!(usage, 6);
-            for state in ["mulai", "gagal"] {
-                assert!(
-                    matches!(rx.try_recv(),Ok(Progress::Tool(s)) if s==format!("finance_lookup · {state}"))
-                );
-            }
         }
+        assert!(matches!(rx.try_recv(), Ok(Progress::Activity(s)) if s=="Harga pasar"));
+        assert!(
+            matches!(rx.try_recv(), Ok(Progress::Tool(Level::Warning,s)) if s.contains("Harga pasar") && s.contains("Lengkapi"))
+        );
         assert!(matches!(rx.try_recv(),Ok(Progress::Text(s)) if s=="Halo"));
         assert!(rx.try_recv().is_err());
         server.abort();
