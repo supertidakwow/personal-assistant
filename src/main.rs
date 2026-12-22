@@ -141,7 +141,40 @@ async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
             Ok((doctor::check(config).await, 0))
         }
         "/help" => Ok((Reply::new(Level::Info, commands::help()), 0)),
-        "/setup" | "/provider" | "/model" | "/settings" | "/clear" | "/history" => {
+        "/model" => {
+            ensure!(
+                args.trim().is_empty(),
+                "Gunakan /model tanpa argumen untuk melihat daftar model."
+            );
+            let owned;
+            let config = if let Some(cfg) = cfg {
+                cfg
+            } else {
+                owned = Config::load()?.0;
+                &owned
+            };
+            let models = config.models().await?;
+            let mut reply = Reply::new(
+                Level::Info,
+                format!(
+                    "{} · {} model · aktif {}",
+                    config.provider,
+                    models.len(),
+                    config.model
+                ),
+            );
+            for id in &models {
+                reply.text.push_str(if config.model_matches(id) {
+                    "\n✓ "
+                } else {
+                    "\n  "
+                });
+                reply.text.push_str(id);
+            }
+            reply.raw = Some(serde_json::to_string_pretty(&models)?);
+            Ok((reply, 0))
+        }
+        "/setup" | "/provider" | "/settings" | "/clear" | "/history" => {
             anyhow::bail!("Perintah sesi memerlukan dashboard")
         }
         _ => anyhow::bail!("Perintah tidak dikenal. Lihat /help."),

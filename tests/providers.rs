@@ -97,3 +97,31 @@ async fn doctor_checks_models_without_chat_or_secret_output() {
     assert!(!text.contains("private-fixture"));
     assert!(!dir.path().join("reminder").exists());
 }
+
+#[tokio::test]
+async fn one_shot_model_lists_without_changing_preferences() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async { Json(json!({"data":[{"id":"zeta"},{"id":"alpha"}]})) }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_peron"))
+        .current_dir(dir.path())
+        .env("PERON_PROVIDER", "api")
+        .env("PERON_API_KEY", "fixture")
+        .env("PERON_BASE_URL", base)
+        .arg("/model")
+        .output()
+        .await
+        .unwrap();
+    server.abort();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!(["alpha", "zeta"])
+    );
+    assert!(!dir.path().join("reminder").exists());
+}

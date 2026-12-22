@@ -57,29 +57,56 @@ impl Wizard {
     fn model(&mut self) {
         self.page = Model;
         self.field.replace(self.cfg.model.clone());
-        if self.cfg.provider == "ollama" {
-            let cfg = self.cfg.clone();
-            let (tx, rx) = oneshot::channel();
-            self.fetch = Some(rx);
-            tokio::spawn(async move {
-                let _ = tx.send(cfg.models().await);
-            });
+        self.refresh_models();
+    }
+    fn refresh_models(&mut self) {
+        self.note.clear();
+        let cfg = self.cfg.clone();
+        let (mut tx, rx) = oneshot::channel();
+        self.fetch = Some(rx);
+        tokio::spawn(async move {
+            tokio::select! {
+                _=tx.closed()=>(),
+                result=cfg.models()=>{let _=tx.send(result);}
+            }
+        });
+    }
+
+    fn poll_models(&mut self) {
+        let Some(rx) = &mut self.fetch else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            Err(oneshot::error::TryRecvError::Closed) => Err(anyhow::anyhow!("Pemuatan terhenti.")),
+        };
+        self.fetch = None;
+        match result {
+            Ok(items) => {
+                self.models = items;
+                if self.models.is_empty() {
+                    self.note =
+                        "Penyedia belum menampilkan model. Ketik nama model secara manual.".into();
+                }
+            }
+            Err(err) => {
+                self.note = format!("{err} Ketik nama model atau tekan F5 untuk mencoba lagi.")
+            }
         }
     }
+
+    fn position(&self) -> Option<usize> {
+        self.models.iter().position(|m| {
+            m == &self.field.text
+                || (self.field.text == self.cfg.model && self.cfg.model_matches(m))
+        })
+    }
+
     pub fn editing(&self) -> bool {
         matches!(self.page, Key | Model | Url)
     }
     pub fn view(&mut self) -> (Vec<Line<'static>>, Editor) {
-        if let Some(rx) = &mut self.fetch
-            && let Ok(result) = rx.try_recv()
-        {
-            self.fetch = None;
-            if let Ok(items) = result {
-                self.models = items;
-            }
-            if self.models.is_empty() {
-                self.note = "Daftar model tidak tersedia. Isi manual.".into();
-            }
+        if self.page == Model {
+            self.poll_models();
         }
         let title = match self.page {
             Provider => "Di mana Peron menjalankan AI?  ↑↓ Pilih",
@@ -91,7 +118,7 @@ impl Wizard {
                     "Kunci API · Berlaku selama sesi ini."
                 }
             }
-            Model => "Nama model · Ketik nama atau pilih dengan ↑↓ jika tersedia.",
+            Model => "Pilih model dengan ↑↓ atau ketik namanya.",
             Background => "Tetap kirim pengingat saat Peron ditutup?  [y/N]",
             Review => "Sudah sesuai?",
         };
@@ -126,20 +153,38 @@ impl Wizard {
         }
         if self.page == Model {
             if self.fetch.is_some() {
-                lines.push(Line::raw("Memuat model…"));
+                lines.push(Line::from("  Memuat daftar model…".cyan()));
             }
-            let start = self
-                .models
-                .iter()
-                .position(|m| m == &self.field.text)
-                .unwrap_or(0)
-                .saturating_sub(2);
-            for m in self.models.iter().skip(start).take(5) {
-                lines.push(Line::raw(format!(
-                    "{} {m}",
-                    if m == &self.field.text { "❯" } else { " " }
-                )));
+            let pos = self.position();
+            let n = self.models.len();
+            if n > 0 {
+                let start = pos.unwrap_or(0).saturating_sub(2).min(n.saturating_sub(5));
+                lines.push(Line::from(
+                    format!(
+                        "  {}–{} dari {n} model   ·   PgUp/PgDn Geser   F5 Muat ulang",
+                        start + 1,
+                        (start + 5).min(n)
+                    )
+                    .cyan(),
+                ));
+                for (i, m) in self.models.iter().enumerate().skip(start).take(5) {
+                    let active = if self.cfg.model_matches(m) {
+                        "  · aktif"
+                    } else {
+                        ""
+                    };
+                    lines.push(if Some(i) == pos {
+                        Line::from(format!("  ❯ {m}{active} ").black().on_light_cyan().bold())
+                    } else {
+                        Line::raw(format!("    {m}{active}"))
+                    });
+                }
             }
+        }
+        if self.page == Key {
+            lines.push(Line::raw(
+                "Enter untuk meminta daftar model dari server ini.",
+            ));
         }
         if self.page == Key && !self.cfg.key.is_empty() {
             lines.push(Line::raw("Biarkan kosong untuk memakai kunci yang ada."));
@@ -188,21 +233,25 @@ impl Wizard {
     pub fn key(&mut self, k: KeyEvent) -> anyhow::Result<bool> {
         self.note.clear();
         match k.code {
+            K::F(5) if self.page == Model => self.refresh_models(),
+            K::Up | K::Down | K::PageUp | K::PageDown
+                if self.page == Model && !self.models.is_empty() =>
+            {
+                let last = self.models.len() - 1;
+                let idx = match (self.position(), k.code) {
+                    (Some(i), K::PageUp) => i.saturating_sub(5),
+                    (Some(i), K::PageDown) => (i + 5).min(last),
+                    (Some(i), K::Up) if i > 0 => i - 1,
+                    (Some(i), K::Down) if i < last => i + 1,
+                    (_, K::Up | K::PageUp) => last,
+                    _ => 0,
+                };
+                self.field.replace(self.models[idx].clone());
+            }
             K::Up | K::Down => {
                 let down = k.code == K::Down;
                 match self.page {
                     Provider => self.selected = (self.selected + if down { 1 } else { 2 }) % 3,
-                    Model if !self.models.is_empty() => {
-                        let n = self.models.len();
-                        let idx = self
-                            .models
-                            .iter()
-                            .position(|m| m == &self.field.text)
-                            .map_or(if down { 0 } else { n - 1 }, |i| {
-                                (i + if down { 1 } else { n - 1 }) % n
-                            });
-                        self.field.replace(self.models[idx].clone());
-                    }
                     Background => self.install = !self.install,
                     _ => (),
                 }
@@ -258,6 +307,7 @@ impl Wizard {
                     }
                     Model => {
                         anyhow::ensure!(!value.is_empty(), "Masukkan nama model.");
+                        self.fetch = None;
                         self.cfg.model = value;
                         self.page = if self.offer && !self.model_only {
                             Background
@@ -324,4 +374,87 @@ fn mask_key() {
     assert!(!format!("{lines:?}{}", input.text).contains("private-key"));
     assert!(input.history.is_empty());
     assert!(!w.install);
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::get,
+    };
+    use serde_json::json;
+    use std::time::Duration;
+
+    async fn wait_for_list(w: &mut Wizard) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while w.fetch.is_some() {
+                w.poll_models();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_provider_and_navigation() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app=Router::new()
+            .route("/api/tags",get(|headers:HeaderMap|async move{
+                assert!(headers.get("authorization").is_none());
+                Json(json!({"models":[{"name":"local:latest"},{"name":"other:latest"}]}))
+            }))
+            .route("/custom/v1/models",get(|headers:HeaderMap|async move{
+                assert_eq!(headers["authorization"],"Bearer fixture");
+                Json(json!({"data":[{"id":"z"},{"id":"a"},{"id":"d"},{"id":"b"},{"id":"c"},{"id":"e"},{"id":"f"},{"id":"a"},{"id":" "},{"id":"bad\nname"}]}))
+            }))
+            .route("/denied/models",get(||async{(StatusCode::UNAUTHORIZED,"private error body")}));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut cfg = Config::defaults(false);
+        cfg.url = base.clone();
+        cfg.model = "local".into();
+        let mut w = Wizard::new(&cfg, "/model");
+        wait_for_list(&mut w).await;
+        assert_eq!(w.models, ["local:latest", "other:latest"]);
+        assert_eq!(w.position(), Some(0));
+        w.key(K::Down.into()).unwrap();
+        assert_eq!(w.field.text, "other:latest");
+
+        let mut cfg = Config::defaults(true);
+        cfg.url = format!("{base}/custom/v1");
+        cfg.key = "fixture".into();
+        cfg.model = "a".into();
+        let mut w = Wizard::new(&cfg, "/model");
+        wait_for_list(&mut w).await;
+        assert_eq!(w.models, ["a", "b", "c", "d", "e", "f", "z"]);
+        assert!(
+            w.view()
+                .0
+                .iter()
+                .any(|l| l.to_string().contains("a  · aktif"))
+        );
+        w.key(K::PageDown.into()).unwrap();
+        assert_eq!(w.field.text, "f");
+        w.key(K::F(5).into()).unwrap();
+        wait_for_list(&mut w).await;
+        assert_eq!(w.field.text, "f");
+        w.key(K::Enter.into()).unwrap();
+        assert!(w.page == Review);
+        assert_eq!(w.cfg.model, "f");
+        assert_eq!(cfg.model, "a");
+
+        cfg.url = format!("{base}/denied");
+        let mut w = Wizard::new(&cfg, "/model");
+        wait_for_list(&mut w).await;
+        assert!(
+            w.note.contains("401") && !w.note.contains("private") && !w.note.contains("fixture")
+        );
+        w.field.replace("manual".into());
+        w.key(K::Enter.into()).unwrap();
+        assert_eq!(w.cfg.model, "manual");
+        task.abort();
+    }
 }

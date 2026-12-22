@@ -16,9 +16,19 @@ cargo run --locked -- /help
 
 Jalankan `cargo run --locked` untuk membuka wizard pertama kali. Pilih
 Ollama, OpenAI atau API kompatibel OpenAI. Gunakan ↑↓ dan Enter, Ctrl+U
-untuk mengosongkan isian, atau Esc untuk membatalkan. Peron mengambil
-daftar model Ollama dari `/api/tags`. Nama model bisa diisi manual saat
-server offline. Pilih model yang mendukung streaming dan pemanggilan alat.
+untuk mengosongkan isian, atau Esc untuk membatalkan. Buka `/model` untuk melihat daftar dari penyedia aktif.
+Peron meminta `/api/tags` untuk Ollama atau `/models` relatif terhadap URL
+dasar API dengan kunci yang dikonfigurasi. Daftar mengikuti akses akun
+dan dapat mencakup model yang tidak mendukung chat.
+
+Model saat ini ditandai **aktif**. Gunakan ↑↓ untuk memilih, PgUp/PgDn
+untuk berpindah lima model, atau F5 untuk memuat ulang. Tekan Enter untuk
+meninjau dan Enter lagi untuk menyimpan. Jika server tidak menyediakan
+daftar, tekan Ctrl+U dan ketik nama model secara manual.
+
+Untuk melihat daftar tanpa mengubah pengaturan, jalankan
+`cargo run --locked -- /model`. Saat output dialihkan, hasilnya berupa
+array JSON berisi nama model. Pilih model yang mendukung streaming dan pemanggilan alat.
 
 ### Pengaturan dari terminal
 

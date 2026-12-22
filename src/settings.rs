@@ -106,6 +106,10 @@ impl Config {
         )?;
         Ok(())
     }
+    pub fn model_matches(&self, id: &str) -> bool {
+        id == self.model
+            || (self.provider == "ollama" && id.strip_suffix(":latest") == Some(&self.model))
+    }
     pub async fn models(&self) -> Result<Vec<String>> {
         self.validate_url()?;
         let api = self.provider == "api";
@@ -143,14 +147,17 @@ impl Config {
         } else {
             ("models", "name")
         };
-        Ok(json[list]
+        let mut models: Vec<_> = json[list]
             .as_array()
             .context("Daftar model tidak tersedia")?
             .iter()
             .filter_map(|v| v[name].as_str())
-            .filter(|s| !s.contains(char::is_control))
+            .filter(|s| !s.trim().is_empty() && !s.contains(char::is_control))
             .map(String::from)
-            .collect())
+            .collect();
+        models.sort_unstable();
+        models.dedup();
+        Ok(models)
     }
 }
 #[cfg(windows)]

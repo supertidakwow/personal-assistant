@@ -7,7 +7,7 @@ const ALL: &[Entry] = &[
     ("/setup", "Atur Peron dari awal"),
     ("/settings", "Atur AI, audio, overlay, dan .env"),
     ("/provider", "Pilih penyedia AI"),
-    ("/model", "Pilih model"),
+    ("/model", "Lihat model dari penyedia aktif"),
     ("/record", "Mulai rekaman"),
     ("/remind", "HH:MM pesan · buat pengingat"),
     ("/resume", "Lanjutkan rekaman"),

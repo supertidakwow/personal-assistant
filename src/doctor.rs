@@ -43,20 +43,14 @@ pub async fn check(cfg: Result<&Config, ()>) -> Reply {
         match cfg.models().await {
             Ok(models) => {
                 rows.push((Success, format!("{} terhubung.", cfg.provider)));
-                rows.push(
-                    if models.iter().any(|m| {
-                        m == &cfg.model
-                            || (cfg.provider == "ollama"
-                                && m.strip_suffix(":latest") == Some(&cfg.model))
-                    }) {
-                        (Success, format!("Model {} tersedia.", cfg.model))
-                    } else {
-                        (
-                            Warning,
-                            "Model tidak terdaftar. Cek /model atau pasang model di server.".into(),
-                        )
-                    },
-                );
+                rows.push(if models.iter().any(|m| cfg.model_matches(m)) {
+                    (Success, format!("Model {} tersedia.", cfg.model))
+                } else {
+                    (
+                        Warning,
+                        "Model tidak terdaftar. Cek /model atau pasang model di server.".into(),
+                    )
+                });
             }
             Err(e) => rows.push((Error, format!("{} · {e}", cfg.provider))),
         }
