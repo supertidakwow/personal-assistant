@@ -21,8 +21,14 @@ fn wait(start: Instant, attempt: i32) -> bool {
         .unwrap_or_default()
         .subsec_nanos()
         ^ std::process::id();
-    let ms = 1 + attempt.clamp(0, 7) as u64 + u64::from(jitter % 3);
-    thread::sleep(left.min(Duration::from_millis(ms)));
+    // Let older waiters compete more often than new arrivals. A continually
+    // increasing backoff otherwise gives new writers the first chance at WAL.
+    let ms = match attempt {
+        0..=2 => 8 + jitter % 3,
+        3..=5 => 4 + jitter % 3,
+        _ => 1 + jitter % 2,
+    };
+    thread::sleep(left.min(Duration::from_millis(ms.into())));
     start.elapsed() < LIMIT
 }
 

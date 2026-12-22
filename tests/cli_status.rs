@@ -59,3 +59,36 @@ fn local_commands_ignore_invalid_ai_settings() {
     assert!(String::from_utf8_lossy(&run("/doctor").stdout).contains("Konfigurasi"));
     assert!(String::from_utf8_lossy(&run("halo").stderr).contains("PERON_PROVIDER"));
 }
+
+#[test]
+fn writer_timeout_does_not_replay_the_command() -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir()?;
+    let run = |cmd: &str| {
+        Command::new(env!("CARGO_BIN_EXE_peron"))
+            .current_dir(dir.path())
+            .arg(cmd)
+            .output()
+    };
+    assert!(run("/list")?.status.success());
+    let db = rusqlite::Connection::open(dir.path().join("reminder/peron.sqlite3"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let start = Instant::now();
+    let result = run("/remind 08:00 satu")?;
+    let elapsed = start.elapsed();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Database Peron sedang dipakai"));
+    assert!(
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(9),
+        "{elapsed:?}"
+    );
+    db.execute_batch("ROLLBACK")?;
+    assert_eq!(run("/list")?.stdout, b"[]\n");
+    assert!(run("/remind 08:00 satu")?.status.success());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM reminders", [], |row| row
+            .get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
