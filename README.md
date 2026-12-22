@@ -42,7 +42,7 @@ lalu Enter lagi untuk menyimpan.
 | Model & API | Penyedia, alamat server, kunci API, dan model |
 | API kustom | Masukkan URL, kunci API, dan model untuk server kompatibel OpenAI |
 | Chat & tampilan | Streaming, jumlah pesan dalam konteks, alat AI, dan statistik jawaban |
-| Audio rapat | Nama perangkat DirectShow untuk suara peserta dan mikrofon opsional |
+| Audio rapat | Pilih sumber suara peserta dan mikrofon opsional dari daftar perangkat Windows |
 | Transkripsi | Lokasi model Whisper, kode bahasa atau `auto`, dan transkripsi langsung |
 | Overlay | Tampilan jendela rekaman Windows |
 | Pengingat latar | Status, pemasangan, mulai, berhenti, atau hapus layanan Windows |
@@ -243,10 +243,11 @@ tanpa model AI atau akses akun Zoom. Beri tahu peserta dan dapatkan izin
 sebelum merekam. Zoom tidak menampilkan pemberitahuan rekaman Peron.
 
 1. Pasang FFmpeg untuk Windows dengan dukungan DirectShow, misalnya lewat
-   `winget install Gyan.FFmpeg`. Buka PowerShell baru dan jalankan
-   `ffmpeg -hide_banner -list_devices true -f dshow -i dummy`.
-   Salin nama perangkat bertanda audio. Pesan error setelah daftar perangkat
-   muncul wajar karena perintah ini hanya untuk melihat daftar.
+   `winget install Gyan.FFmpeg`. Buka PowerShell baru, jalankan Peron,
+   lalu pilih **F2 → Audio rapat → Suara peserta**. Peron mencari input
+   audio Windows lewat FFmpeg. Tekan F5 untuk mencari lagi setelah
+   menghubungkan perangkat. Jika daftar kosong, periksa instalasi FFmpeg
+   dan aktifkan perangkat di Windows. Nama perangkat juga bisa diisi manual.
 2. Pilih sumber suara peserta.
    - **Stereo Mix** dapat diaktifkan di pengaturan suara Windows jika driver
      mendukungnya. Pilih speaker yang sesuai di Zoom. Semua suara pada
@@ -256,7 +257,10 @@ sebelum merekam. Zoom tidak menampilkan pemberitahuan rekaman Peron.
      Properties → Listen. Aktifkan “Listen to this device” dan arahkan ke
      headphone fisik agar suara rapat tetap terdengar. Pilih mikrofon fisik
      di Zoom untuk menghindari umpan balik.
-3. Buat atau sesuaikan `.env`. Ganti nama di bawah sesuai daftar perangkat.
+3. Gunakan ↑↓ untuk memilih, Enter untuk meninjau, lalu Enter untuk
+   menyimpan. Di **Suara saya**, pilih **Jangan rekam suara saya** atau
+   pilih mikrofon fisik. Perubahan berlaku pada rekaman berikutnya.
+   Peron menyimpan pilihan di `.env`. Contoh untuk VB-CABLE tanpa mikrofon
 
    ```dotenv
    PERON_MEETING_AUDIO="CABLE Output (VB-Audio Virtual Cable)"

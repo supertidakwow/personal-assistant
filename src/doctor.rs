@@ -20,6 +20,47 @@ async fn ffmpeg(args: &[&str]) -> Option<Output> {
     .ok()
 }
 
+// DirectShow writes the device list to stderr and normally exits with an
+// error because "dummy" is not a capture device.
+pub(crate) async fn audio_devices() -> Option<Vec<String>> {
+    let output = ffmpeg(&[
+        "-hide_banner",
+        "-list_devices",
+        "true",
+        "-f",
+        "dshow",
+        "-i",
+        "dummy",
+    ])
+    .await?;
+    Some(parse_devices(&String::from_utf8_lossy(&output.stderr)))
+}
+
+fn parse_devices(log: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in log.lines() {
+        if let Some((_, rest)) = line.split_once('"')
+            && let Some(name) = rest.trim_end().strip_suffix("\" (audio)")
+            && !name.is_empty()
+            && !names.iter().any(|n| n == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+#[test]
+fn only_unique_audio_inputs() {
+    let log = r#"[dshow @ 1] "Camera" (video)
+[dshow @ 1] "Stereo Mix (Realtek)" (audio)
+[dshow @ 1]   Alternative name "@device_cm_foo"
+[dshow @ 1] "Mic USB" (audio)
+[dshow @ 1] "Mic USB" (audio)
+dummy: Immediate exit requested"#;
+    assert_eq!(parse_devices(log), ["Stereo Mix (Realtek)", "Mic USB"]);
+}
+
 fn database() -> Result<()> {
     let db = peron::database::read("reminder/peron.sqlite3")?;
     let result: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -96,34 +137,19 @@ pub async fn check(cfg: Result<&Config, ()>) -> Reply {
         let audio = setting("PERON_MEETING_AUDIO", "");
         let mic = setting("PERON_MEETING_MIC", "");
         let devices = if ff {
-            ffmpeg(&[
-                "-hide_banner",
-                "-list_devices",
-                "true",
-                "-f",
-                "dshow",
-                "-i",
-                "dummy",
-            ])
-            .await
-            .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
-            .unwrap_or_default()
+            audio_devices().await.unwrap_or_default()
         } else {
-            String::new()
+            vec![]
         };
-        let found = |name: &str| {
-            !name.is_empty()
-                && devices
-                    .lines()
-                    .any(|s| s.contains(&format!("\"{name}\"")) && s.contains("(audio)"))
-        };
+        let found = |name: &str| devices.iter().any(|device| device == name);
         rows.push(
             if found(&audio) && (mic.is_empty() || (mic != audio && found(&mic))) {
                 (Success, "Perangkat audio rapat terdeteksi.".into())
             } else {
                 (
                     Warning,
-                    "Perangkat belum terdeteksi. Cocokkan nama DirectShow di /settings → Audio rapat.".into(),
+                    "Perangkat belum terdeteksi. Pilih sumber suara di /settings → Audio rapat."
+                        .into(),
                 )
             },
         );

@@ -69,13 +69,13 @@ const FIELDS: [Field; 10] = [
         name: "PERON_MEETING_AUDIO",
         label: "Suara peserta",
         default: "",
-        help: "Masukkan nama perangkat DirectShow yang menerima audio rapat.",
+        help: "Pilih Stereo Mix atau CABLE Output yang menerima suara dari Zoom.",
     },
     Field {
         name: "PERON_MEETING_MIC",
-        label: "Mikrofon",
+        label: "Suara saya",
         default: "",
-        help: "Kosongkan jika hanya ingin merekam suara peserta.",
+        help: "Pilih mikrofonmu. Mute di Zoom tidak menghentikan rekaman mikrofon.",
     },
     Field {
         name: "PERON_WHISPER_MODEL",
@@ -143,6 +143,13 @@ fn describe(value: &str) -> &str {
     }
 }
 impl Field {
+    fn display<'a>(&self, value: &'a str) -> &'a str {
+        match (self.name, value) {
+            ("PERON_MEETING_MIC", "") => "Tidak direkam",
+            ("PERON_MEETING_AUDIO", "") => "Belum dipilih",
+            _ => describe(value),
+        }
+    }
     fn current(&self) -> String {
         setting(self.name, self.default)
     }
@@ -186,6 +193,7 @@ enum Page {
     #[default]
     Home,
     List,
+    Devices,
     Edit,
     Confirm,
 }
@@ -197,6 +205,11 @@ pub struct Preferences {
     index: usize,
     field: Editor,
     note: String,
+    devices: Vec<String>,
+    selected: usize,
+    scan: Option<tokio::sync::oneshot::Receiver<Option<Vec<String>>>>,
+    scan_status: &'static str,
+    manual: bool,
 }
 pub enum Action {
     Stay,
@@ -206,6 +219,51 @@ pub enum Action {
     Service(&'static str),
 }
 impl Preferences {
+    fn scan_devices(&mut self) {
+        self.devices.clear();
+        self.selected = usize::from(self.index == 0);
+        self.manual = false;
+        if !cfg!(windows) {
+            self.scan_status = "Deteksi dan rekaman tersedia di Windows.";
+            return;
+        }
+        self.scan_status = "Mencari perangkat audio…";
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.scan = Some(rx);
+        tokio::spawn(async move {
+            let _ = tx.send(crate::doctor::audio_devices().await);
+        });
+    }
+
+    pub fn poll_devices(&mut self) {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let Some(rx) = &mut self.scan else { return };
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Closed) => None,
+            Ok(result) => result,
+        };
+        self.scan = None;
+        self.scan_status = match &result {
+            None => "FFmpeg tidak merespons. Periksa instalasi dan PATH.",
+            Some(names) if names.is_empty() => {
+                "Input tidak ditemukan. Periksa perangkat dan dukungan DirectShow."
+            }
+            _ => "",
+        };
+        self.devices = result.unwrap_or_default();
+        let current = self.current().current();
+        self.selected =
+            self.devices
+                .iter()
+                .position(|n| *n == current)
+                .unwrap_or(if self.index == 1 {
+                    self.devices.len()
+                } else {
+                    usize::from(self.devices.is_empty())
+                });
+    }
+
     fn fields(&self) -> &'static [Field] {
         match self.section {
             AUDIO => &FIELDS[..2],
@@ -248,9 +306,20 @@ impl Preferences {
                 self.page = match self.page {
                     Home => return Ok(Action::Close),
                     List => Home,
+                    Confirm if self.section == AUDIO && !self.manual => Devices,
                     Confirm if !service => Edit,
+                    Edit if self.section == AUDIO => Devices,
+                    Devices => {
+                        self.scan = None;
+                        List
+                    }
                     _ => List,
                 }
+            }
+            K::F(5) if self.page == Devices && self.scan.is_none() => self.scan_devices(),
+            K::Down | K::Up if self.page == Devices && self.scan.is_none() => {
+                let n = self.devices.len() + 2;
+                self.selected = (self.selected + if k.code == K::Down { 1 } else { n - 1 }) % n;
             }
             K::Down | K::Up if matches!(self.page, Home | List) => {
                 let (n, i) = if self.page == Home {
@@ -278,7 +347,27 @@ impl Preferences {
                         f.name
                     );
                     self.field.replace(f.current());
-                    self.page = Edit;
+                    if self.section == AUDIO {
+                        self.page = Devices;
+                        self.scan_devices();
+                    } else {
+                        self.page = Edit;
+                    }
+                }
+                Devices => {
+                    if self.scan.is_some() {
+                        return Ok(Action::Stay);
+                    }
+                    self.manual = self.selected == self.devices.len() + 1;
+                    if self.manual {
+                        self.field.replace(self.current().current());
+                        self.page = Edit;
+                    } else {
+                        let value = self.devices.get(self.selected).cloned().unwrap_or_default();
+                        self.current().validate(&value)?;
+                        self.field.replace(value);
+                        self.page = Confirm;
+                    }
                 }
                 Edit => {
                     let f = self.current();
@@ -371,7 +460,7 @@ impl Preferences {
                                 format!(
                                     "{:24}  {}",
                                     if self.section == ENV { f.name } else { f.label },
-                                    describe(&f.current())
+                                    f.display(&f.current())
                                 )
                             }
                         };
@@ -388,6 +477,55 @@ impl Preferences {
                 lines.push(Line::from(format!("  {hint}").cyan()));
                 "↑↓ Pilih   Enter Buka   Esc Kembali"
             }
+            Devices => {
+                let f = self.current();
+                lines.push(Line::from(format!("  {}", f.label).bold()));
+                lines.push(Line::raw(format!("  {}", f.help)));
+                if self.index == 0 {
+                    lines.push(Line::raw(
+                        "  Mikrofon laptop hanya menangkap suara di sekitarmu.",
+                    ));
+                    lines.push(Line::raw("  Stereo Mix juga merekam suara aplikasi lain."));
+                    lines.push(Line::raw(
+                        "  Untuk CABLE Output, atur speaker Zoom ke CABLE Input.",
+                    ));
+                }
+                if !self.scan_status.is_empty() {
+                    lines.push(Line::from(format!("  {}", self.scan_status).yellow()));
+                }
+                if self.scan.is_some() {
+                    "Esc Kembali"
+                } else {
+                    let current = f.current();
+                    let clear = if self.index == 0 {
+                        "Hapus pilihan sumber"
+                    } else {
+                        "Jangan rekam suara saya"
+                    };
+                    for (i, name) in self
+                        .devices
+                        .iter()
+                        .map(String::as_str)
+                        .chain([clear, "Masukkan nama manual"])
+                        .enumerate()
+                    {
+                        let active = i < self.devices.len() && name == current
+                            || i == self.devices.len() && current.is_empty() && self.index == 1;
+                        let suffix = if active { "  · aktif" } else { "" };
+                        lines.push(if i == self.selected {
+                            Line::from(
+                                format!("  ❯ {name}{suffix} ")
+                                    .black()
+                                    .on_light_cyan()
+                                    .bold(),
+                            )
+                        } else {
+                            Line::raw(format!("    {name}{suffix}"))
+                        });
+                    }
+                    "↑↓ Pilih  Enter  F5 Cari  Esc"
+                }
+            }
             Confirm if self.section == SERVICE => {
                 let (label, _, hint) = SERVICES[self.index];
                 lines.push(Line::from(format!("  {label}?").bold()));
@@ -396,21 +534,34 @@ impl Preferences {
             }
             Edit | Confirm => {
                 let f = self.current();
-                lines.push(Line::from(format!("  {}  ·  {}", f.label, f.name).bold()));
+                if self.section == AUDIO {
+                    lines.push(Line::from(format!("  {}", f.label).bold()));
+                } else {
+                    lines.push(Line::from(format!("  {}  ·  {}", f.label, f.name).bold()));
+                }
                 lines.push(Line::raw(format!("  {}", f.help)));
                 if self.page == Confirm {
                     lines.push(Line::from(
                         format!(
                             "  {}  →  {}",
-                            describe(&f.current()),
-                            describe(&self.field.text)
+                            f.display(&f.current()),
+                            f.display(&self.field.text)
                         )
                         .cyan(),
                     ));
-                    "Enter Simpan ke .env   Esc Ubah lagi"
+                    if self.section == AUDIO {
+                        if self.index == 0 && self.field.text.is_empty() {
+                            lines.push(Line::from(
+                                "  Pilih sumber lagi sebelum mulai merekam.".yellow(),
+                            ));
+                        }
+                        "Enter Simpan   Esc Ubah lagi"
+                    } else {
+                        "Enter Simpan ke .env   Esc Ubah lagi"
+                    }
                 } else if f.toggle() {
                     lines.push(Line::from(
-                        format!("  ◀  {}  ▶", describe(&self.field.text))
+                        format!("  ◀  {}  ▶", f.display(&self.field.text))
                             .cyan()
                             .bold(),
                     ));
@@ -441,7 +592,52 @@ impl Preferences {
 mod tests {
     use super::*;
     #[test]
-    fn browse_sections_and_cancel() {
+    fn scan_waits_then_offers_manual_entry_when_missing() {
+        for result in [None, Some(vec![])] {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut p = Preferences {
+                section: AUDIO,
+                page: Devices,
+                scan: Some(rx),
+                ..Default::default()
+            };
+            p.key(K::Enter.into());
+            assert!(p.page == Devices);
+            tx.send(result).unwrap();
+            p.poll_devices();
+            assert!(!p.scan_status.is_empty());
+            p.key(K::Enter.into());
+            assert!(p.editing());
+        }
+    }
+
+    #[test]
+    fn audio_picker_reviews_without_saving() {
+        let mut p = Preferences {
+            section: AUDIO,
+            page: Devices,
+            index: 1,
+            devices: vec!["Test mic".into()],
+            ..Default::default()
+        };
+        p.key(K::Enter.into());
+        assert!(p.page == Confirm);
+        assert_eq!(p.field.text, "Test mic");
+        p.key(K::Esc.into());
+        p.key(K::Down.into());
+        p.key(K::Enter.into());
+        assert!(p.page == Confirm && p.field.text.is_empty());
+        p.key(K::Esc.into());
+        p.key(K::Down.into());
+        p.key(K::Enter.into());
+        assert!(p.editing());
+        p.key(K::Esc.into());
+        assert!(p.page == Devices);
+        p.key(K::Esc.into());
+        assert!(p.page == List);
+    }
+    #[tokio::test]
+    async fn browse_sections_and_cancel() {
         let mut p = Preferences::default();
         assert!(matches!(p.key(K::Enter.into()), Action::Ai(false)));
         for section in 1..SECTIONS.len() {
@@ -465,6 +661,12 @@ mod tests {
             } else {
                 p.key(K::Enter.into());
                 let _ = p.view();
+                if section == AUDIO {
+                    assert!(p.page == Devices);
+                    p.key(K::Esc.into());
+                    p.key(K::Esc.into());
+                    continue;
+                }
                 p.key(K::Enter.into());
                 assert!(p.page == Confirm);
                 p.key(K::Esc.into());

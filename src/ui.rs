@@ -235,7 +235,8 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 editing: w.editing(),
                 offset: None,
             })
-        } else if let Some(p) = preferences.as_ref() {
+        } else if let Some(p) = preferences.as_mut() {
+            p.poll_devices();
             let (lines, field) = p.view();
             Some(Popup {
                 lines,
