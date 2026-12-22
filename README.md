@@ -40,6 +40,8 @@ lalu Enter lagi untuk menyimpan.
 | Menu | Yang bisa diubah |
 |---|---|
 | Model & API | Penyedia, alamat server, kunci API, dan model |
+| API kustom | Masukkan URL, kunci API, dan model untuk server kompatibel OpenAI |
+| Chat & tampilan | Streaming, jumlah pesan dalam konteks, alat AI, dan statistik jawaban |
 | Audio rapat | Nama perangkat DirectShow untuk suara peserta dan mikrofon opsional |
 | Transkripsi | Lokasi model Whisper, kode bahasa atau `auto`, dan transkripsi langsung |
 | Overlay | Tampilan jendela rekaman Windows |
@@ -69,7 +71,8 @@ Manager per URL. Di sistem lain kunci dari wizard berlaku selama sesi.
 lingkungan atau `.env`, dengan URL bawaan OpenAI jika kosong. Untuk API
 lain, atur keduanya bersama. Gunakan HTTPS untuk server eksternal.
 
-`/doctor` juga berjalan setelah menyimpan pengaturan AI. Perintah ini memeriksa
+Perubahan model langsung berlaku setelah disimpan. Jalankan `/doctor` jika
+ingin memeriksa
 daftar model, akses API, SQLite, FFmpeg, keberadaan berkas Whisper serta
 perangkat DirectShow dan status pengingat latar di Windows. Pemeriksaan
 tidak merekam atau mengirim prompt. Server API yang tidak menyediakan
@@ -90,7 +93,15 @@ Default Ollama memakai `http://localhost:11434`. Untuk model lain gunakan
 
 ### API kompatibel OpenAI Chat Completions
 
-Isi pengaturan berikut di `.env` dan tambahkan kunci pribadi lewat
+Buka **/settings → API kustom** untuk menghubungkan server yang mendukung
+OpenAI Chat Completions dengan autentikasi Bearer. Masukkan URL dasar
+seperti `https://api.example.com/v1`. Jika kamu menempelkan alamat lengkap
+yang diakhiri `/chat/completions`, Peron mengambil URL dasarnya. Setelah
+kunci API diisi, pilih model dari daftar atau ketik ID model secara manual.
+Konfirmasi untuk mengganti penyedia aktif. Kunci dari server sebelumnya
+tidak ikut dikirim ke URL baru.
+
+Untuk konfigurasi lewat lingkungan, isi pengaturan berikut di `.env` dan tambahkan kunci pribadi lewat
 `PERON_API_KEY` di pengelola rahasia atau di `.env` lokal.
 
 ```dotenv
@@ -115,14 +126,21 @@ Jika stdout dialihkan, `/list`, `/remind`, dan `/delete` tetap menghasilkan
 JSON tanpa dekorasi. Kesalahan perintah sekali jalan dikirim ke stderr.
 
 - Enter mengirim. Ctrl+J menambah baris. Shift+Enter juga bisa jika terminal membedakannya. Gunakan ← →, Home, End, Backspace, Delete atau tempel teks beberapa baris.
-- Ketik `/`, pilih dengan ↑↓ dan lengkapi dengan Tab. Esc menutup menu. `/help` menampilkan daftar perintah. Salah ketik perintah tidak dikirim ke AI.
+- Ketik `/` dan pilih dengan ↑↓. Kolom chat menampilkan pratinjau. Enter, Tab, atau → melengkapi perintah yang masih sebagian. Tambahkan argumen jika perlu, lalu tekan Enter untuk menjalankan. Jika sudah diketik lengkap, Enter langsung menjalankan perintah. Esc menutup menu. `/help` menampilkan daftar perintah. Salah ketik perintah tidak dikirim ke AI.
 - ↑↓ menelusuri 100 input terakhir di memori sesi. `/history` dan `/list` membuka panel sementara. Esc kembali, PgUp/PgDn menggulir.
 - Jawaban chat mengalir sebagai teks dan ditata sebagai Markdown setelah selesai. Esc membatalkan permintaan. Tindakan alat yang sudah dijalankan bisa tetap berlaku. Periksa `/list` jika perlu.
 - Ctrl+L atau `/clear` membersihkan percakapan dan konteks AI saat idle. Riwayat input tetap tersedia hingga keluar dengan Ctrl+Q atau Ctrl+C.
-- Bilah bawah menampilkan provider, model, token yang dilaporkan, jumlah pengingat dan status rekaman. Konteks AI menyimpan dua pasang pesan terakhir. Perintah sekali jalan melewati wizard dan mengembalikan hasil lengkap.
+- Bilah bawah menampilkan provider, model, token yang dilaporkan, jumlah pengingat dan status rekaman. Secara bawaan konteks AI menyimpan dua pasang pesan terakhir. Perintah sekali jalan melewati wizard dan mengembalikan hasil lengkap.
 - `/remind 14:30 Minum air`, `/list`, dan `/delete 14:30` berjalan tanpa model. Penghapusan mencakup semua pesan pada jam itu.
 - Pengingat sekali pakai disimpan di SQLite. Aktifkan proses latar Windows di bawah untuk menerima notifikasi setelah dashboard ditutup.
 - `/profile` membaca profil. `/profile Saya suka jawaban pendek` mengganti seluruh isi. Untuk menyunting dengan model, awali pesan dengan “ubah profil” atau “update my profile”. Salinan sebelumnya disimpan di `profile.md.bak`.
+
+Di **/settings → Chat & tampilan**, ubah perilaku pesan berikutnya.
+
+- `PERON_CHAT_STREAM` mengatur streaming di dashboard. Matikan jika server hanya mengirim jawaban lengkap.
+- `PERON_CHAT_CONTEXT` mengatur jumlah pasangan pesan yang disertakan, dari 0 sampai 20. Mengurangi jumlah ini membuang konteks lama dari memori AI.
+- `PERON_CHAT_TOOLS` mengatur penggunaan alat AI. Saat nonaktif, perintah lokal seperti `/remind` tetap tersedia.
+- `PERON_CHAT_DETAILS` mengatur statistik per jawaban. Waktu dihitung dari pengiriman sampai teks pertama terlihat dan sampai jawaban lengkap. Token ditampilkan jika penyedia melaporkannya.
 
 Selain tiga alat pengingat, model dapat mencari web lewat Bing, membaca
 Google News, meminta harga Yahoo Finance (misalnya IHSG atau BBCA.JK),

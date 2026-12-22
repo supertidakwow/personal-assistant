@@ -214,11 +214,15 @@ async fn ask(
         )
     };
 
+    let tools_enabled = setting("PERON_CHAT_TOOLS", "true") == "true";
+    let stream_enabled = setting("PERON_CHAT_STREAM", "true") == "true";
     macro_rules! prompt {
         ($client:expr) => {{
             let builder = $client.agent(&cfg.model).preamble(&system);
             let agent = if edit {
                 history.clear();
+                builder.build()
+            } else if !tools_enabled {
                 builder.build()
             } else {
                 builder
@@ -231,7 +235,7 @@ async fn ask(
                     .tool(tools::Browse(events.clone()))
                     .build()
             };
-            if let Some(tx) = events.filter(|_| !edit) {
+            if let Some(tx) = events.filter(|_| !edit && stream_enabled) {
                 let mut stream = agent
                     .stream_prompt(input)
                     .with_history(history)
@@ -241,7 +245,7 @@ async fn ask(
                 while let Some(item) = stream.next().await {
                     match item.map_err(|_| {
                         anyhow::anyhow!(
-                            "Streaming gagal. Cek /doctor dan dukungan streaming model."
+                            "Streaming gagal. Cek /doctor atau matikan streaming di /settings → Chat & tampilan."
                         )
                     })? {
                         MultiTurnStreamItem::StreamAssistantItem(
@@ -270,16 +274,18 @@ async fn ask(
         }};
     }
     let response = if cfg.provider == "ollama" {
-        let client: ollama::Client = ollama::Client::builder()
+        let client: ollama::Client = ollama::Client::<reqwest::Client>::builder()
             .api_key(Nothing)
+            .http_client(settings::http_client().await?)
             .base_url(&cfg.url)
             .build()?;
         prompt!(client)
     } else {
         let key = cfg.key;
         ensure!(!key.is_empty(), "Isi PERON_API_KEY untuk mode api");
-        let client: openai::CompletionsClient = openai::Client::builder()
+        let client: openai::CompletionsClient = openai::Client::<reqwest::Client>::builder()
             .api_key(&key)
+            .http_client(settings::http_client().await?)
             .base_url(&cfg.url)
             .build()?
             .completions_api();

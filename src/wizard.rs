@@ -54,6 +54,31 @@ impl Wizard {
         }
         w
     }
+    pub fn custom_api(cfg: &Config) -> Self {
+        let mut w = Self::new(cfg, "/provider");
+        w.selected = 2;
+        w.choose_provider();
+        w
+    }
+    fn choose_provider(&mut self) {
+        let api = self.selected != 0;
+        if api != (self.cfg.provider == "api")
+            || (api && (self.selected == 1) != (self.cfg.url == OPENAI))
+        {
+            self.cfg = Config::defaults(api);
+            if self.selected == 2 {
+                self.cfg.url.clear();
+                self.cfg.model.clear();
+            }
+            self.cfg.lookup();
+        }
+        if self.selected == 1 {
+            self.page = Key;
+        } else {
+            self.page = Url;
+            self.field.replace(self.cfg.url.clone());
+        }
+    }
     fn model(&mut self) {
         self.page = Model;
         self.field.replace(self.cfg.model.clone());
@@ -110,7 +135,8 @@ impl Wizard {
         }
         let title = match self.page {
             Provider => "Di mana Peron menjalankan AI?  ↑↓ Pilih",
-            Url => "Alamat server · Gunakan HTTPS untuk server eksternal.",
+            Url if self.selected == 2 => "API kustom · Masukkan URL dasar server.",
+            Url => "Alamat server Ollama",
             Key => {
                 if cfg!(windows) {
                     "Kunci API · Disimpan di Windows Credential Manager."
@@ -139,8 +165,17 @@ impl Wizard {
             Line::raw(""),
             Line::from(format!("  {title}").bold()),
         ];
+        if self.page == Url && self.selected == 2 {
+            lines.push(Line::from("  Contoh  https://api.example.com/v1".cyan()));
+            lines.push(Line::raw(
+                "  Peron menambahkan /models dan /chat/completions otomatis.",
+            ));
+            lines.push(Line::raw(
+                "  Gunakan HTTPS dan hanya hubungkan server tepercaya.",
+            ));
+        }
         if self.page == Provider {
-            for (i, label) in ["Ollama", "OpenAI", "API kompatibel OpenAI"]
+            for (i, label) in ["Ollama", "OpenAI", "API kustom · kompatibel OpenAI"]
                 .iter()
                 .enumerate()
             {
@@ -216,7 +251,7 @@ impl Wizard {
         let mut editor = Editor::default();
         editor.replace(match self.page {
             Provider => "↑↓ Pilih   Enter Lanjut   Esc Batal".into(),
-            Review => "Enter Simpan dan periksa   Esc Batal".into(),
+            Review => "Enter Simpan   Esc Batal".into(),
             Background => format!(
                 "{}   ↑↓ Ubah   Enter Lanjut",
                 if self.install { "Ya" } else { "Tidak" }
@@ -259,28 +294,15 @@ impl Wizard {
             K::Enter => {
                 let value = self.field.text.trim().to_owned();
                 match self.page {
-                    Provider => {
-                        let api = self.selected != 0;
-                        if api != (self.cfg.provider == "api")
-                            || (api && (self.selected == 1) != (self.cfg.url == OPENAI))
-                        {
-                            self.cfg = Config::defaults(api);
-                            if self.selected == 2 {
-                                self.cfg.url.clear();
-                                self.cfg.model.clear();
-                            }
-                            self.cfg.lookup();
-                        }
-                        if self.selected == 1 {
-                            self.page = Key;
-                        } else {
-                            self.page = Url;
-                            self.field.replace(self.cfg.url.clone());
-                        }
-                    }
+                    Provider => self.choose_provider(),
                     Url => {
                         let mut draft = self.cfg.clone();
                         draft.url = value.trim_end_matches('/').into();
+                        if self.selected == 2
+                            && let Some(base) = draft.url.strip_suffix("/chat/completions")
+                        {
+                            draft.url = base.to_owned();
+                        }
                         draft.validate_url()?;
                         if draft.url != self.cfg.url {
                             draft.lookup();
@@ -457,4 +479,20 @@ mod model_tests {
         assert_eq!(w.cfg.model, "manual");
         task.abort();
     }
+}
+
+#[test]
+fn custom_endpoint_keeps_keys_scoped_to_the_server() {
+    let mut original = Config::defaults(true);
+    original.key = "private-token".into();
+    let mut w = Wizard::custom_api(&original);
+    assert!(w.page == Url);
+    assert!(w.cfg.key.is_empty());
+    w.paste("https://example.org/custom/v1/chat/completions/");
+    w.key(K::Enter.into()).unwrap();
+    assert_eq!(w.cfg.url, "https://example.org/custom/v1");
+    assert!(w.page == Key);
+    assert!(w.cfg.key.is_empty());
+    assert!(w.key(K::Enter.into()).is_err());
+    assert_eq!(original.key, "private-token");
 }

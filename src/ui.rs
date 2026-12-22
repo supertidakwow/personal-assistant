@@ -23,12 +23,13 @@ pub async fn dashboard(cfg: Config, first: bool) -> Result<()> {
 }
 
 async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: bool) -> Result<()> {
+    // Initialize TLS off the UI thread. No provider request until needed.
+    tokio::spawn(async {
+        let _ = settings::http_client().await;
+    });
     let mut store = reminders::Store::open()?;
     let color = status::colors_enabled();
-    let mut log = vec![
-        Line::from("  Ada yang bisa kubantu?".bold()),
-        Line::from("  Ketik / untuk melihat perintah atau /settings untuk mengatur Peron.".cyan()),
-    ];
+    let mut log = Vec::new();
     let mut preferences: Option<preferences::Preferences> = None;
     let mut wizard = first.then(|| wizard::Wizard::new(&cfg, "/setup"));
     let mut rail_error = None;
@@ -46,7 +47,9 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut cancelable = false;
     let mut rx = tokio::sync::mpsc::unbounded_channel().1;
     let mut partial = String::new();
-    let start = Instant::now();
+    let mut start = Instant::now();
+    let mut first_text = None;
+    let mut action = String::new();
     loop {
         #[cfg(windows)]
         if recording
@@ -109,7 +112,12 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
         let finished = task.as_ref().is_some_and(|job| job.is_finished());
         while let Ok(progress) = rx.try_recv() {
             match progress {
-                Progress::Text(text) => partial.push_str(&text),
+                Progress::Text(text) => {
+                    if !text.is_empty() {
+                        first_text.get_or_insert_with(|| start.elapsed());
+                    }
+                    partial.push_str(&text);
+                }
                 Progress::Tool(state) => log.extend(Level::Info.lines(&state)),
             }
         }
@@ -132,12 +140,27 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     tokens += usage;
                     if reply.level.is_none() && !question.starts_with('/') {
                         history.extend([Message::user(question), Message::assistant(&text)]);
-                        history.drain(..history.len().saturating_sub(4));
+                        history.drain(..history.len().saturating_sub(preferences::context_limit()));
                     }
                     if let Some(level) = reply.level {
                         log.extend(level.lines(&text));
                     } else {
-                        log.push(Line::from("Peron".cyan().bold()));
+                        let mut meta =
+                            format!("  {} · {:.1} dtk", cfg.model, start.elapsed().as_secs_f32());
+                        if let Some(delay) = first_text {
+                            meta.push_str(&format!(
+                                " · teks pertama {:.1} dtk",
+                                delay.as_secs_f32()
+                            ));
+                        }
+                        if usage > 0 {
+                            meta.push_str(&format!(" · {usage} token"));
+                        }
+                        log.push(Line::raw(""));
+                        if setting("PERON_CHAT_DETAILS", "true") != "true" {
+                            meta.clear();
+                        }
+                        log.push(Line::from(vec!["Peron".cyan().bold(), meta.dark_gray()]));
                         log.extend(markdown::render(&text));
                     }
                 }
@@ -145,14 +168,43 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             }
             scroll = 0;
         }
-        let activity = if busy {
-            format!(
-                " {} Memproses {} ",
-                ["⠋", "⠙", "⠹", "⠸"][(start.elapsed().as_millis() / 120 % 4) as usize],
-                if cancelable { "· Esc batal" } else { "" }
-            )
-        } else {
+        let choices = commands::matches(&input.text);
+        let suggestion = completion
+            .filter(|_| !choices.is_empty())
+            .map(|idx| choices[idx % choices.len()].0);
+        let menu = suggestion.is_some();
+        let (exact, requires_args) = selection(&input, &choices, completion);
+        let activity = if wizard.is_some() || preferences.is_some() || panel.is_some() {
             String::new()
+        } else if exact && !requires_args {
+            " Enter Jalankan · Tab Isi · Esc Tutup ".into()
+        } else if menu {
+            " ↑↓ Pilih · Tab/Enter Isi · Esc Tutup ".into()
+        } else if busy {
+            let elapsed = start.elapsed();
+            let stage = if !cancelable {
+                action.as_str()
+            } else if partial.is_empty() {
+                "Menunggu model"
+            } else {
+                "Menulis jawaban"
+            };
+            let spinner = ["⠋", "⠙", "⠹", "⠸"][(elapsed.as_millis() / 120 % 4) as usize];
+            format!(
+                " {spinner} {stage} · {:.1} dtk{} ",
+                elapsed.as_secs_f32(),
+                if cancelable { " · Esc Batal" } else { "" }
+            )
+        } else if input.text.starts_with("/remind ") {
+            " /remind HH:MM pesan · Enter Simpan ".into()
+        } else if input.text.starts_with("/delete ") {
+            " /delete HH:MM · Enter Hapus ".into()
+        } else if input.text.starts_with("/transcribe ") {
+            " /transcribe lokasi berkas audio ".into()
+        } else if scroll > 0 {
+            " PgDn Kembali ke pesan terbaru ".into()
+        } else {
+            " Enter Kirim · Ctrl+J Baris baru ".into()
         };
         let rec = recording
             .as_ref()
@@ -167,12 +219,38 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             .unwrap_or_default();
         let status = format!(
             " {rec}{} · {}  │  {tokens} token  │  {rail}",
-            cfg.provider, cfg.model
+            cfg.provider_label(),
+            cfg.model
         );
-        let choices = commands::matches(&input.text);
+
         let mut display = log.clone();
+        if display.is_empty() && !menu && !busy {
+            display.extend([
+                Line::from("  Apa yang ingin kamu kerjakan?".bold()),
+                Line::raw(""),
+                Line::from(vec!["  /model     ".cyan(), "Pilih model AI".into()]),
+                Line::from(vec![
+                    "  /remind    ".cyan(),
+                    "Buat pengingat, misalnya /remind 14:30 Rapat tim".into(),
+                ]),
+                Line::from(vec![
+                    "  /record    ".cyan(),
+                    "Rekam audio rapat di Windows".into(),
+                ]),
+                Line::from(vec![
+                    "  /settings  ".cyan(),
+                    "Atur chat, audio, dan layanan".into(),
+                ]),
+                Line::raw(""),
+                Line::from("  Langsung tulis pesan untuk mulai mengobrol.".dark_gray()),
+            ]);
+        }
         if !partial.is_empty() {
-            display.push(Line::from("Peron".cyan().bold()));
+            display.push(Line::raw(""));
+            display.push(Line::from(vec![
+                "Peron".cyan().bold(),
+                format!("  {}", cfg.model).dark_gray(),
+            ]));
             display.extend(partial.lines().map(|l| Line::raw(l.to_owned())));
         }
         if let Some(panel) = &panel {
@@ -203,6 +281,9 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
         term.draw(|frame| {
             View {
                 log: display,
+                suggestion: suggestion
+                    .filter(|_| active_input.is_none() && input.at_end())
+                    .and_then(|s| s.strip_prefix(&input.text)),
                 input: active_input.as_ref().unwrap_or(&input),
                 modal: active_input.is_some(),
                 editing: wizard
@@ -217,7 +298,16 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             }
             .draw(frame)
         })?;
-        if !event::poll(Duration::from_millis(100))? {
+        // Wake quickly for the first token without redrawing an unchanged
+        // transcript 50 times a second while the provider is still loading.
+        let mut ready = false;
+        for _ in 0..if cancelable { 5 } else { 1 } {
+            ready = event::poll(Duration::from_millis(if cancelable { 20 } else { 100 }))?;
+            if ready || !rx.is_empty() || task.as_ref().is_some_and(|job| job.is_finished()) {
+                break;
+            }
+        }
+        if !ready {
             continue;
         }
         let key = match event::read()? {
@@ -256,11 +346,15 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                         history.clear();
                     }
                     cfg = w.cfg;
-                    log.extend(Level::Success.lines(if w.sync_env {
-                        "Pengaturan AI tersimpan di .env dan SQLite. Memeriksa koneksi…"
+                    let where_saved = if w.sync_env {
+                        ".env dan SQLite"
                     } else {
-                        "Pengaturan AI tersimpan. Memeriksa koneksi…"
-                    }));
+                        "SQLite"
+                    };
+                    log.extend(Level::Success.lines(&format!(
+                        "Model aktif · {}. Tersimpan di {where_saved}.",
+                        cfg.model
+                    )));
                     preferences = None;
                     if w.offer
                         && !w.install
@@ -269,20 +363,16 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                         log.extend(Level::Warning.lines(&e.to_string()));
                     }
                     if w.install {
-                        log.extend(Level::Info.lines("Memasang pengingat latar…"));
+                        action = "Memasang pengingat latar".into();
+                        start = Instant::now();
+                        busy = true;
+                        task = Some(tokio::spawn(async {
+                            (
+                                "/background".into(),
+                                background::command("install").await.map(|r| (r, 0)),
+                            )
+                        }));
                     }
-                    let current = cfg.clone();
-                    busy = true;
-                    task = Some(tokio::spawn(async move {
-                        let result = async {
-                            if w.install {
-                                background::command("install").await?;
-                            }
-                            Ok((doctor::check(Ok(&current)).await, 0))
-                        }
-                        .await;
-                        ("/setup".into(), result)
-                    }));
                 }
                 Ok(false) => (),
                 Err(e) => w.error(e),
@@ -293,15 +383,22 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c')))
         {
             use preferences::Action;
-            match p.key(key) {
+            let next = p.key(key);
+            match next {
                 Action::Stay => (),
-                Action::Close => preferences = None,
+                Action::Close => {
+                    history.drain(..history.len().saturating_sub(preferences::context_limit()));
+                    preferences = None;
+                }
+                Action::CustomApi => wizard = Some(wizard::Wizard::custom_api(&cfg)),
                 Action::Ai(sync) => {
                     let mut w = wizard::Wizard::new(&cfg, "/provider");
                     w.sync_env = sync;
                     wizard = Some(w);
                 }
                 Action::Service(name) => {
+                    action = "Pengingat latar".into();
+                    start = Instant::now();
                     preferences = None;
                     busy = true;
                     task = Some(tokio::spawn(async move {
@@ -321,34 +418,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 continue;
             }
         }
-        if let Some(index) = completion.filter(|_| !choices.is_empty()) {
-            let n = choices.len();
-            match key.code {
-                KeyCode::Up => {
-                    completion = Some((index + n - 1) % n);
-                    continue;
-                }
-                KeyCode::Down => {
-                    completion = Some((index + 1) % n);
-                    continue;
-                }
-                KeyCode::Esc => {
-                    completion = None;
-                    continue;
-                }
-                KeyCode::Tab => {
-                    input.replace(format!("{} ", choices[index % n].0));
-                    completion = None;
-                    continue;
-                }
-                _ => (),
-            }
+        if complete_command(&mut input, &choices, &mut completion, key) {
+            scroll = 0;
+            continue;
         }
-        completion = if matches!(key.code, KeyCode::Up | KeyCode::Down) {
-            None
-        } else {
-            Some(0)
-        };
         match key.code {
             KeyCode::Esc if cancelable => {
                 task.take().unwrap().abort();
@@ -440,7 +513,13 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     }
                     _ => (),
                 }
-                log.push(Line::from("Anda".green().bold()));
+                if !log.is_empty() {
+                    log.push(Line::raw(""));
+                }
+                log.push(Line::from(vec![
+                    "Kamu".green().bold(),
+                    format!("  {}", Local::now().format("%H:%M")).dark_gray(),
+                ]));
                 log.extend(question.lines().map(|s| Line::raw(s.to_string())));
                 if question == "/background install" {
                     log.extend(Level::Info.lines(
@@ -453,14 +532,83 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 let (tx, receiver) = tokio::sync::mpsc::unbounded_channel();
                 rx = receiver;
                 cancelable = !question.starts_with('/');
+                start = Instant::now();
+                first_text = None;
+                if !cancelable {
+                    action = question
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .into();
+                }
                 task = Some(tokio::spawn(async move {
                     let result = ask(Some(tx), cfg, question.clone(), history).await;
                     (question, result)
                 }));
             }
+            KeyCode::Enter if busy => {
+                log.extend(
+                    Level::Info.lines("Pesan masih di kolom ketik. Kirim setelah proses selesai."),
+                );
+            }
             _ => input.edit(key),
         }
     }
+}
+
+fn complete_command(
+    input: &mut editor::Editor,
+    choices: &[commands::Entry],
+    completion: &mut Option<usize>,
+    key: event::KeyEvent,
+) -> bool {
+    let (exact, requires_args) = selection(input, choices, *completion);
+    if let Some(index) = (*completion).filter(|_| !choices.is_empty()) {
+        let n = choices.len();
+        match key.code {
+            KeyCode::Up => {
+                *completion = Some((index + n - 1) % n);
+                return true;
+            }
+            KeyCode::Down => {
+                *completion = Some((index + 1) % n);
+                return true;
+            }
+            KeyCode::Esc => {
+                *completion = None;
+                return true;
+            }
+            KeyCode::Tab | KeyCode::Right | KeyCode::Enter
+                if !key.modifiers.contains(KeyModifiers::SHIFT)
+                    && (key.code != KeyCode::Right || input.at_end())
+                    && (key.code != KeyCode::Enter || !exact || requires_args) =>
+            {
+                input.replace(format!("{} ", choices[index % n].0));
+                *completion = None;
+                return true;
+            }
+            _ => (),
+        }
+    }
+    *completion = if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+        None
+    } else {
+        Some(0)
+    };
+    false
+}
+
+fn selection(
+    input: &editor::Editor,
+    choices: &[commands::Entry],
+    index: Option<usize>,
+) -> (bool, bool) {
+    let exact =
+        index.is_some_and(|i| !choices.is_empty() && choices[i % choices.len()].0 == input.text);
+    (
+        exact,
+        matches!(input.text.as_str(), "/remind" | "/delete" | "/transcribe"),
+    )
 }
 
 fn control_recording(recording: &mut Option<Recording>, command: &str) -> Result<Reply> {
@@ -504,6 +652,7 @@ struct View<'a> {
     log: Vec<Line<'static>>,
     input: &'a editor::Editor,
     modal: bool,
+    suggestion: Option<&'a str>,
     editing: bool,
     status: String,
     activity: String,
@@ -582,6 +731,11 @@ impl View<'_> {
                     } else {
                         Span::raw(s.as_str())
                     },
+                    if first + i + 1 == rows.len() {
+                        self.suggestion.unwrap_or("").dark_gray().italic()
+                    } else {
+                        Span::raw("")
+                    },
                 ])
             })
             .collect();
@@ -614,6 +768,7 @@ fn compact_layout() {
                 log: vec![],
                 input: &input,
                 modal: false,
+                suggestion: None,
                 editing: true,
                 status: "ollama".into(),
                 activity: String::new(),
@@ -631,4 +786,57 @@ fn compact_layout() {
                 .any(|c| c.symbol() == "界")
         );
     }
+}
+
+#[test]
+fn slash_selection_fills_editor_before_submission() {
+    let mut input = editor::Editor::default();
+    input.insert("/");
+    let choices = commands::matches(&input.text);
+    let mut selected = Some(0);
+    for _ in 0..3 {
+        assert!(complete_command(
+            &mut input,
+            &choices,
+            &mut selected,
+            KeyCode::Down.into()
+        ));
+    }
+    assert!(complete_command(
+        &mut input,
+        &choices,
+        &mut selected,
+        KeyCode::Enter.into()
+    ));
+    assert_eq!(input.text, "/settings ");
+    assert!(input.history.is_empty());
+    assert!(!complete_command(
+        &mut input,
+        &[],
+        &mut selected,
+        KeyCode::Enter.into()
+    ));
+    for (prefix, expected) in [
+        ("/remind", "/remind "),
+        ("/del", "/delete "),
+        ("/trans", "/transcribe "),
+    ] {
+        input.replace(prefix.into());
+        let choices = commands::matches(prefix);
+        selected = Some(0);
+        assert!(complete_command(
+            &mut input,
+            &choices,
+            &mut selected,
+            KeyCode::Enter.into()
+        ));
+        assert_eq!(input.text, expected);
+    }
+    input.replace("/model".into());
+    assert!(!complete_command(
+        &mut input,
+        &commands::matches("/model"),
+        &mut Some(0),
+        KeyCode::Enter.into()
+    ));
 }

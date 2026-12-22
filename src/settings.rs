@@ -4,7 +4,36 @@ use rusqlite::{Connection, OptionalExtension};
 pub const OPENAI: &str = "https://api.openai.com/v1";
 const DB: &str = "reminder/peron.sqlite3";
 
+// Keep auth on each request so a provider switch never reuses a key.
+pub async fn http_client() -> Result<reqwest::Client> {
+    static CLIENT: tokio::sync::OnceCell<reqwest::Client> = tokio::sync::OnceCell::const_new();
+    let client = CLIENT
+        .get_or_try_init(|| async {
+            tokio::task::spawn_blocking(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+            })
+            .await?
+            .map_err(anyhow::Error::from)
+        })
+        .await?;
+    Ok(client.clone())
+}
+
 impl Config {
+    pub fn provider_label(&self) -> String {
+        if self.provider == "ollama" {
+            "Ollama".into()
+        } else if self.url == OPENAI {
+            "OpenAI".into()
+        } else {
+            reqwest::Url::parse(&self.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or_else(|| "API kustom".into())
+        }
+    }
     pub fn defaults(api: bool) -> Self {
         let (provider, url, model) = if api {
             ("api", OPENAI, "gpt-4o-mini")
@@ -113,10 +142,7 @@ impl Config {
     pub async fn models(&self) -> Result<Vec<String>> {
         self.validate_url()?;
         let api = self.provider == "api";
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = http_client().await?;
         let mut req = client.get(format!(
             "{}/{}",
             self.url,
@@ -130,6 +156,7 @@ impl Config {
             req = req.bearer_auth(&self.key);
         }
         let response = req
+            .timeout(std::time::Duration::from_secs(5))
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("Tidak terhubung. Periksa URL dan server."))?;

@@ -5,7 +5,7 @@ const ALL: &[Entry] = &[
     ("/help", "Lihat semua perintah"),
     ("/doctor", "Cek koneksi AI dan kesiapan rekaman"),
     ("/setup", "Atur Peron dari awal"),
-    ("/settings", "Atur AI, audio, overlay, dan .env"),
+    ("/settings", "Atur API kustom, chat, dan audio"),
     ("/provider", "Pilih penyedia AI"),
     ("/model", "Lihat model dari penyedia aktif"),
     ("/record", "Mulai rekaman"),
@@ -56,7 +56,7 @@ pub fn help() -> String {
     for (cmd, tip) in ALL {
         text.push_str(&format!("{cmd:14} {tip}\n"));
     }
-    text + "Tab lengkapi · Ctrl+J baris baru · Ctrl+L bersihkan · Ctrl+Q keluar"
+    text + "↑↓ pilih · Tab/Enter lengkapi · Ctrl+J baris baru · Ctrl+L bersihkan · Ctrl+Q keluar"
 }
 
 #[test]

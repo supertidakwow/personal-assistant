@@ -12,6 +12,9 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub fn at_end(&self) -> bool {
+        self.cursor == self.text.len()
+    }
     pub fn preview(&self, masked: bool) -> Self {
         let mut editor = Self::default();
         if masked {

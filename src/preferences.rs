@@ -3,8 +3,18 @@ use anyhow::{Result, ensure};
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers};
 use ratatui::prelude::*;
 
-const SECTIONS: [(&str, &str); 6] = [
+const AUDIO: usize = 2;
+const TRANSCRIPTION: usize = 3;
+const OVERLAY: usize = 4;
+const SERVICE: usize = 5;
+const ENV: usize = 6;
+const CHAT: usize = 7;
+const SECTIONS: [(&str, &str); 8] = [
     ("Model & API", "Pilih penyedia, model, dan kunci API."),
+    (
+        "API kustom",
+        "Hubungkan server yang mendukung OpenAI Chat Completions.",
+    ),
     ("Audio rapat", "Atur suara peserta dan mikrofonmu."),
     (
         "Transkripsi",
@@ -18,6 +28,10 @@ const SECTIONS: [(&str, &str); 6] = [
     (
         "Variabel .env",
         "Ubah pengaturan proyek tanpa membuka berkas.",
+    ),
+    (
+        "Chat & tampilan",
+        "Atur streaming, konteks, alat AI, dan tampilan jawaban.",
     ),
 ];
 const SERVICES: [(&str, &str, &str); 5] = [
@@ -50,7 +64,7 @@ struct Field {
     default: &'static str,
     help: &'static str,
 }
-const FIELDS: [Field; 6] = [
+const FIELDS: [Field; 10] = [
     Field {
         name: "PERON_MEETING_AUDIO",
         label: "Suara peserta",
@@ -87,7 +101,39 @@ const FIELDS: [Field; 6] = [
         default: "true",
         help: "Tampilkan durasi, level audio, dan teks rapat di Windows.",
     },
+    Field {
+        name: "PERON_CHAT_STREAM",
+        label: "Streaming jawaban",
+        default: "true",
+        help: "Lihat teks saat model menjawab. Matikan jika API hanya mendukung respons lengkap.",
+    },
+    Field {
+        name: "PERON_CHAT_CONTEXT",
+        label: "Konteks percakapan",
+        default: "2",
+        help: "Berapa pasang pesan terakhir yang dikirim ke AI? Pilih 0–20. Nilai 0 memulai tiap pesan tanpa riwayat.",
+    },
+    Field {
+        name: "PERON_CHAT_TOOLS",
+        label: "Alat AI",
+        default: "true",
+        help: "Izinkan AI memakai pencarian web dan pengingat. Matikan untuk chat biasa dengan prompt lebih pendek.",
+    },
+    Field {
+        name: "PERON_CHAT_DETAILS",
+        label: "Statistik jawaban",
+        default: "true",
+        help: "Tampilkan model, waktu respons, dan token pada jawaban baru.",
+    },
 ];
+pub fn context_limit() -> usize {
+    setting("PERON_CHAT_CONTEXT", "2")
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n <= 20)
+        .unwrap_or(2)
+        * 2
+}
 fn describe(value: &str) -> &str {
     match value {
         "" => "Belum diatur",
@@ -104,6 +150,12 @@ impl Field {
         self.default == "true"
     }
     fn validate(&self, s: &str) -> Result<()> {
+        if self.name == "PERON_CHAT_CONTEXT" {
+            ensure!(
+                s.parse::<u8>().is_ok_and(|n| n <= 20),
+                "Masukkan bilangan bulat dari 0 sampai 20."
+            );
+        }
         if self.name == "PERON_WHISPER_LANGUAGE" {
             ensure!(
                 s == "auto"
@@ -150,27 +202,29 @@ pub enum Action {
     Stay,
     Close,
     Ai(bool),
+    CustomApi,
     Service(&'static str),
 }
 impl Preferences {
-    fn count(&self) -> usize {
+    fn fields(&self) -> &'static [Field] {
         match self.section {
-            1 => 2,
-            2 => 3,
-            3 => 1,
-            4 => SERVICES.len(),
-            5 => FIELDS.len() + 1,
-            _ => 0,
+            AUDIO => &FIELDS[..2],
+            TRANSCRIPTION => &FIELDS[2..5],
+            OVERLAY => &FIELDS[5..6],
+            CHAT => &FIELDS[6..],
+            ENV => &FIELDS,
+            _ => &[],
+        }
+    }
+    fn count(&self) -> usize {
+        if self.section == SERVICE {
+            SERVICES.len()
+        } else {
+            self.fields().len() + usize::from(self.section == ENV)
         }
     }
     fn field_at(&self, i: usize) -> &'static Field {
-        &FIELDS[match self.section {
-            1 => i,
-            2 => i + 2,
-            3 => 5,
-            5 => i - 1,
-            _ => unreachable!(),
-        }]
+        &self.fields()[i - usize::from(self.section == ENV)]
     }
     fn current(&self) -> &'static Field {
         self.field_at(self.index)
@@ -188,7 +242,7 @@ impl Preferences {
         })
     }
     fn handle(&mut self, k: KeyEvent) -> Result<Action> {
-        let service = self.section == 4;
+        let service = self.section == SERVICE;
         match k.code {
             K::Esc => {
                 self.page = match self.page {
@@ -207,12 +261,13 @@ impl Preferences {
                 *i = (*i + if k.code == K::Down { 1 } else { n - 1 }) % n;
             }
             K::Enter => match self.page {
+                Home if self.section == 1 => return Ok(Action::CustomApi),
                 Home if self.section == 0 => return Ok(Action::Ai(false)),
                 Home => {
                     self.index = 0;
                     self.page = List;
                 }
-                List if self.section == 5 && self.index == 0 => return Ok(Action::Ai(true)),
+                List if self.section == ENV && self.index == 0 => return Ok(Action::Ai(true)),
                 List if service && self.index == 0 => return Ok(Action::Service("status")),
                 List if service => self.page = Confirm,
                 List => {
@@ -243,7 +298,10 @@ impl Preferences {
                     self.note = format!(
                         "✓ {} tersimpan di .env. Berlaku mulai {} berikutnya.",
                         f.label,
-                        if matches!(f.name, "PERON_WHISPER_MODEL" | "PERON_WHISPER_LANGUAGE") {
+                        if f.name.starts_with("PERON_CHAT_") {
+                            "pesan"
+                        } else if matches!(f.name, "PERON_WHISPER_MODEL" | "PERON_WHISPER_LANGUAGE")
+                        {
                             "transkripsi"
                         } else {
                             "rekaman"
@@ -300,19 +358,19 @@ impl Preferences {
                 "↑↓ Pilih   Enter Buka   Esc Tutup"
             }
             List => {
-                if self.section == 4 {
+                if self.section == SERVICE {
                     for (i, (label, _, _)) in SERVICES.iter().enumerate() {
                         row(i == self.index, label.to_string());
                     }
                 } else {
                     for i in 0..self.count() {
                         let label = match self.section {
-                            5 if i == 0 => "Penyedia, URL, dan model AI".to_owned(),
+                            ENV if i == 0 => "Penyedia, URL, dan model AI".to_owned(),
                             _ => {
                                 let f = self.field_at(i);
                                 format!(
                                     "{:24}  {}",
-                                    if self.section == 5 { f.name } else { f.label },
+                                    if self.section == ENV { f.name } else { f.label },
                                     describe(&f.current())
                                 )
                             }
@@ -321,8 +379,8 @@ impl Preferences {
                     }
                 }
                 let hint = match self.section {
-                    4 => SERVICES[self.index].2,
-                    5 if self.index == 0 => {
+                    SERVICE => SERVICES[self.index].2,
+                    ENV if self.index == 0 => {
                         "Simpan pengaturan AI ke .env. Kunci API tetap terpisah."
                     }
                     _ => self.current().help,
@@ -330,7 +388,7 @@ impl Preferences {
                 lines.push(Line::from(format!("  {hint}").cyan()));
                 "↑↓ Pilih   Enter Buka   Esc Kembali"
             }
-            Confirm if self.section == 4 => {
+            Confirm if self.section == SERVICE => {
                 let (label, _, hint) = SERVICES[self.index];
                 lines.push(Line::from(format!("  {label}?").bold()));
                 lines.push(Line::raw(format!("  {hint}")));
@@ -388,14 +446,18 @@ mod tests {
         assert!(matches!(p.key(K::Enter.into()), Action::Ai(false)));
         for section in 1..SECTIONS.len() {
             p.key(K::Down.into());
+            if section == 1 {
+                assert!(matches!(p.key(K::Enter.into()), Action::CustomApi));
+                continue;
+            }
             p.key(K::Enter.into());
             for _ in 0..p.count() {
                 let _ = p.view();
                 p.key(K::Down.into());
             }
-            if section == 5 {
+            if section == ENV {
                 assert!(matches!(p.key(K::Enter.into()), Action::Ai(true)));
-            } else if section == 4 {
+            } else if section == SERVICE {
                 p.key(K::Up.into());
                 assert!(matches!(p.key(K::Enter.into()), Action::Stay));
                 p.key(K::Esc.into());
