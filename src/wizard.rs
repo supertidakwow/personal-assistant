@@ -134,7 +134,7 @@ impl Wizard {
             self.poll_models();
         }
         let title = match self.page {
-            Provider => "Di mana Peron menjalankan AI?  ↑↓ Pilih",
+            Provider => "Di mana Peron menjalankan AI?",
             Url if self.selected == 2 => "API kustom · Masukkan URL dasar server.",
             Url => "Alamat server Ollama",
             Key => {

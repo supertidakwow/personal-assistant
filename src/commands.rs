@@ -19,6 +19,7 @@ const ALL: &[Entry] = &[
     ("/background", "Kelola pengingat latar"),
     ("/profile", "[teks] · lihat atau ubah profil"),
     ("/clear", "Bersihkan percakapan"),
+    ("/session", "Lihat ringkasan sesi"),
     ("/history", "Riwayat input sesi ini"),
 ];
 

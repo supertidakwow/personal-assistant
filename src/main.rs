@@ -174,7 +174,7 @@ async fn local(input: &str, cfg: Option<&Config>) -> Result<(Reply, u64)> {
             reply.raw = Some(serde_json::to_string_pretty(&models)?);
             Ok((reply, 0))
         }
-        "/setup" | "/provider" | "/settings" | "/clear" | "/history" => {
+        "/setup" | "/provider" | "/settings" | "/clear" | "/session" | "/history" => {
             anyhow::bail!("Perintah sesi memerlukan dashboard")
         }
         _ => anyhow::bail!("Perintah tidak dikenal. Lihat /help."),

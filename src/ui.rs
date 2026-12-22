@@ -1,10 +1,9 @@
 use super::*;
 use crate::recording::Recording;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::{
-    prelude::*,
-    widgets::{Block, Paragraph, Wrap},
-};
+use ratatui::prelude::*;
+mod screen;
+use screen::{LILAC, MINT, MUTED, Popup, View};
 use std::time::{Duration, Instant};
 
 type Job = tokio::task::JoinHandle<(String, Result<(Reply, u64)>)>;
@@ -38,6 +37,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut tokens = 0;
     let mut completion = Some(0usize);
     let mut panel: Option<Vec<Line<'static>>> = None;
+    let mut panel_offset = 0u16;
     let mut busy = false;
     let mut scroll = 0u16;
     let mut rail = String::new();
@@ -160,8 +160,14 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                         if setting("PERON_CHAT_DETAILS", "true") != "true" {
                             meta.clear();
                         }
-                        log.push(Line::from(vec!["Peron".cyan().bold(), meta.dark_gray()]));
-                        log.extend(markdown::render(&text));
+                        log.push(Line::from(vec![
+                            " ◆ Peron ".fg(MINT).bold(),
+                            meta.fg(MUTED),
+                        ]));
+                        log.extend(markdown::render(&text).into_iter().map(|mut l| {
+                            l.spans.insert(0, Span::raw("  "));
+                            l
+                        }));
                     }
                 }
                 Err(e) => log.extend(Level::Error.lines(&format!("{e:#}"))),
@@ -169,17 +175,14 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             scroll = 0;
         }
         let choices = commands::matches(&input.text);
-        let suggestion = completion
-            .filter(|_| !choices.is_empty())
-            .map(|idx| choices[idx % choices.len()].0);
-        let menu = suggestion.is_some();
+        let menu = completion.is_some() && !choices.is_empty();
         let (exact, requires_args) = selection(&input, &choices, completion);
         let activity = if wizard.is_some() || preferences.is_some() || panel.is_some() {
             String::new()
         } else if exact && !requires_args {
-            " Enter Jalankan · Tab Isi · Esc Tutup ".into()
+            " Enter Jalankan · Esc Tutup ".into()
         } else if menu {
-            " ↑↓ Pilih · Tab/Enter Isi · Esc Tutup ".into()
+            " ↑↓ Pilih · Tab Isi · Esc Tutup ".into()
         } else if busy {
             let elapsed = start.elapsed();
             let stage = if !cancelable {
@@ -201,8 +204,6 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             " /delete HH:MM · Enter Hapus ".into()
         } else if input.text.starts_with("/transcribe ") {
             " /transcribe lokasi berkas audio ".into()
-        } else if scroll > 0 {
-            " PgDn Kembali ke pesan terbaru ".into()
         } else {
             " Enter Kirim · Ctrl+J Baris baru ".into()
         };
@@ -217,83 +218,58 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 )
             })
             .unwrap_or_default();
-        let status = format!(
-            " {rec}{} · {}  │  {tokens} token  │  {rail}",
-            cfg.provider_label(),
-            cfg.model
-        );
-
         let mut display = log.clone();
-        if display.is_empty() && !menu && !busy {
-            display.extend([
-                Line::from("  Apa yang ingin kamu kerjakan?".bold()),
-                Line::raw(""),
-                Line::from(vec!["  /model     ".cyan(), "Pilih model AI".into()]),
-                Line::from(vec![
-                    "  /remind    ".cyan(),
-                    "Buat pengingat, misalnya /remind 14:30 Rapat tim".into(),
-                ]),
-                Line::from(vec![
-                    "  /record    ".cyan(),
-                    "Rekam audio rapat di Windows".into(),
-                ]),
-                Line::from(vec![
-                    "  /settings  ".cyan(),
-                    "Atur chat, audio, dan layanan".into(),
-                ]),
-                Line::raw(""),
-                Line::from("  Langsung tulis pesan untuk mulai mengobrol.".dark_gray()),
-            ]);
-        }
         if !partial.is_empty() {
             display.push(Line::raw(""));
             display.push(Line::from(vec![
-                "Peron".cyan().bold(),
-                format!("  {}", cfg.model).dark_gray(),
+                " ◆ Peron ".fg(MINT).bold(),
+                format!("  {}", cfg.model).fg(MUTED),
             ]));
-            display.extend(partial.lines().map(|l| Line::raw(l.to_owned())));
+            display.extend(partial.lines().map(|l| Line::raw(format!("  {l}"))));
         }
-        if let Some(panel) = &panel {
-            display = panel.clone();
-        } else if let Some(index) = completion.filter(|_| !choices.is_empty()) {
-            let selected = index % choices.len();
-            let count = usize::from(term.size()?.height.saturating_sub(6)).clamp(1, 5);
-            let first = (selected + 1).saturating_sub(count);
-            for (i, (cmd, tip)) in choices.iter().enumerate().skip(first).take(count) {
-                let row = format!(" {} {cmd:14} {tip}", if selected == i { "❯" } else { " " });
-                display.push(if i == selected {
-                    Line::from(row.black().on_light_cyan().bold())
-                } else {
-                    Line::from(row.cyan())
-                });
-            }
-        }
-        let modal = wizard
-            .as_mut()
-            .map(|w| w.view())
-            .or_else(|| preferences.as_ref().map(|p| p.view()));
-        let active_input = if let Some((lines, field)) = modal {
-            display = lines;
-            Some(field)
+        let popup = if let Some(w) = wizard.as_mut() {
+            let (lines, field) = w.view();
+            Some(Popup {
+                lines,
+                field,
+                editing: w.editing(),
+                offset: None,
+            })
+        } else if let Some(p) = preferences.as_ref() {
+            let (lines, field) = p.view();
+            Some(Popup {
+                lines,
+                field,
+                editing: p.editing(),
+                offset: None,
+            })
         } else {
-            None
+            panel.as_ref().map(|lines| {
+                let mut field = editor::Editor::default();
+                field.replace("Esc  Kembali ke chat".into());
+                Popup {
+                    lines: lines.clone(),
+                    field,
+                    editing: false,
+                    offset: Some(&mut panel_offset),
+                }
+            })
         };
+        let provider = cfg.provider_label();
         term.draw(|frame| {
             View {
                 log: display,
-                suggestion: suggestion
-                    .filter(|_| active_input.is_none() && input.at_end())
-                    .and_then(|s| s.strip_prefix(&input.text)),
-                input: active_input.as_ref().unwrap_or(&input),
-                modal: active_input.is_some(),
-                editing: wizard
-                    .as_ref()
-                    .map(|w| w.editing())
-                    .or_else(|| preferences.as_ref().map(|p| p.editing()))
-                    .unwrap_or(true),
-                status,
+                input: &input,
+                popup,
+                commands: &choices,
+                selected: completion,
+                provider: &provider,
+                model: &cfg.model,
+                recording: &rec,
+                rail: &rail,
+                busy,
                 activity,
-                scroll,
+                scroll: &mut scroll,
                 color,
             }
             .draw(frame)
@@ -411,12 +387,37 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             }
             continue;
         }
-        if panel.is_some() && !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
-            panel = None;
-            scroll = 0;
-            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+        if panel.is_some() && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c'))) {
+            match key.code {
+                KeyCode::Up => panel_offset = panel_offset.saturating_sub(1),
+                KeyCode::Down => panel_offset = panel_offset.saturating_add(1),
+                KeyCode::PageUp => panel_offset = panel_offset.saturating_sub(6),
+                KeyCode::PageDown => panel_offset = panel_offset.saturating_add(6),
+                KeyCode::Home => panel_offset = 0,
+                KeyCode::End => panel_offset = u16::MAX,
+                KeyCode::Esc | KeyCode::Enter => panel = None,
+                KeyCode::F(1..=4) => {
+                    panel = None;
+                    panel_offset = 0;
+                }
+                _ => {}
+            }
+            if !matches!(key.code, KeyCode::F(1..=4)) {
                 continue;
             }
+        }
+        if let KeyCode::F(n @ 1..=4) = key.code {
+            panel_offset = 0;
+            match n {
+                1 => panel = Some(help_panel()),
+                2 if !busy => preferences = Some(preferences::Preferences::default()),
+                3 if !busy => wizard = Some(wizard::Wizard::new(&cfg, "/model")),
+                4 => panel = Some(session_panel(&cfg, tokens, history.len() / 2, &rail, &rec)),
+                _ => log.extend(
+                    Level::Info.lines("Tunggu proses selesai sebelum mengubah pengaturan."),
+                ),
+            }
+            continue;
         }
         if complete_command(&mut input, &choices, &mut completion, key) {
             scroll = 0;
@@ -444,6 +445,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 history.clear();
                 scroll = 0;
             }
+            KeyCode::End if scroll > 0 => scroll = 0,
             KeyCode::PageUp => scroll = scroll.saturating_add(8),
             KeyCode::PageDown => scroll = scroll.saturating_sub(8),
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => input.edit(key),
@@ -463,7 +465,16 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             KeyCode::Enter if !busy && !input.text.trim().is_empty() => {
                 let question = input.submit();
                 scroll = 0;
+                panel_offset = 0;
                 match question.as_str() {
+                    "/help" => {
+                        panel = Some(help_panel());
+                        continue;
+                    }
+                    "/session" => {
+                        panel = Some(session_panel(&cfg, tokens, history.len() / 2, &rail, &rec));
+                        continue;
+                    }
                     "/settings" => {
                         preferences = Some(preferences::Preferences::default());
                         continue;
@@ -500,14 +511,18 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                                 Err(e) => lines.extend(Level::Error.lines(&e.to_string())),
                             }
                         } else {
-                            for entry in input.history.iter().rev().skip(1).rev() {
+                            for entry in input.history.iter().rev().skip(1) {
                                 lines.extend(entry.lines().map(|s| Line::raw(s.to_owned())));
                             }
                         }
                         if lines.len() == 1 {
-                            lines.push(Line::raw("Belum ada entri."));
+                            lines.push(Line::raw(if question == "/list" {
+                                "  Belum ada pengingat. Coba /remind 14:30 Rapat tim"
+                            } else {
+                                "  Pesan dan perintah sesi ini akan muncul di sini."
+                            }));
                         }
-                        lines.push(Line::from("Esc kembali · PgUp/PgDn gulir".dark_gray()));
+
                         panel = Some(lines);
                         continue;
                     }
@@ -517,10 +532,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                     log.push(Line::raw(""));
                 }
                 log.push(Line::from(vec![
-                    "Kamu".green().bold(),
-                    format!("  {}", Local::now().format("%H:%M")).dark_gray(),
+                    " ● Kamu ".fg(LILAC).bold(),
+                    format!("  {}", Local::now().format("%H:%M")).fg(MUTED),
                 ]));
-                log.extend(question.lines().map(|s| Line::raw(s.to_string())));
+                log.extend(question.lines().map(|s| Line::raw(format!("  {s}"))));
                 if question == "/background install" {
                     log.extend(Level::Info.lines(
                         "Memasang layanan Peron. Kompilasi pertama bisa memakan beberapa menit.",
@@ -554,6 +569,72 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             _ => input.edit(key),
         }
     }
+}
+
+fn help_panel() -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from("  Panduan singkat".fg(MINT).bold()),
+        Line::raw("  /  Cari perintah    ↑↓  Pilih    Tab  Isi"),
+        Line::raw("  Ctrl+J  Baris baru    Ctrl+L  Bersihkan chat"),
+        Line::raw("  PgUp/PgDn  Gulir    End  Pesan terbaru"),
+        Line::raw("  Esc  Batal    Ctrl+Q  Keluar"),
+        Line::raw(""),
+    ];
+    lines.extend(
+        commands::matches("/").into_iter().map(|(cmd, tip)| {
+            Line::from(vec![format!("  {cmd:<14}").fg(LILAC).bold(), tip.into()])
+        }),
+    );
+    lines
+}
+
+fn session_panel(
+    cfg: &Config,
+    tokens: u64,
+    pairs: usize,
+    rail: &str,
+    rec: &str,
+) -> Vec<Line<'static>> {
+    let flag = |key| {
+        if setting(key, "true") == "true" {
+            "Aktif"
+        } else {
+            "Nonaktif"
+        }
+    };
+    let mut lines = vec![
+        Line::from("  Sesi saat ini".fg(MINT).bold()),
+        Line::default(),
+    ];
+    for (title, value) in [
+        ("Penyedia", cfg.provider_label()),
+        ("Model", cfg.model.clone()),
+        (
+            "Konteks",
+            format!(
+                "{pairs} dari {} pasang pesan",
+                preferences::context_limit() / 2
+            ),
+        ),
+        ("Token", format!("{tokens} dilaporkan penyedia")),
+        ("Streaming", flag("PERON_CHAT_STREAM").into()),
+        ("Alat AI", flag("PERON_CHAT_TOOLS").into()),
+        ("Pengingat", rail.to_owned()),
+        (
+            "Rekaman",
+            if rec.is_empty() {
+                "Tidak aktif".to_owned()
+            } else {
+                rec.to_owned()
+            },
+        ),
+    ] {
+        lines.push(Line::from(vec![
+            format!("  {title:<14}").fg(LILAC),
+            value.into(),
+        ]));
+    }
+    lines
 }
 
 fn complete_command(
@@ -648,115 +729,6 @@ fn control_recording(recording: &mut Option<Recording>, command: &str) -> Result
         _ => anyhow::bail!("Perintah rekaman tidak dikenal"),
     }
 }
-struct View<'a> {
-    log: Vec<Line<'static>>,
-    input: &'a editor::Editor,
-    modal: bool,
-    suggestion: Option<&'a str>,
-    editing: bool,
-    status: String,
-    activity: String,
-    scroll: u16,
-    color: bool,
-}
-
-impl View<'_> {
-    fn draw(self, frame: &mut Frame) {
-        let area = frame.area();
-        if area.width < 5 || area.height < 4 {
-            return;
-        }
-        let (rows, x, y) = self.input.rows((area.width - 3) as usize);
-        let lines = rows.len().min(6).min((area.height - 3) as usize);
-        let first = (y + 1).saturating_sub(lines);
-        let [top, chat, bar, footer] = Layout::vertical([
-            Constraint::Length(u16::from(area.height > 7)),
-            Constraint::Min(1),
-            Constraint::Length(lines as u16 + 1),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-        frame.render_widget(
-            Line::from(vec![
-                "  PERON  ".cyan().bold(),
-                concat!("v", env!("CARGO_PKG_VERSION")).dark_gray(),
-                if self.modal {
-                    "    Esc kembali   Ctrl+Q keluar"
-                } else {
-                    "    / perintah   ↑↓ riwayat   Ctrl+Q keluar"
-                }
-                .dark_gray(),
-            ]),
-            top,
-        );
-        let selected = if self.modal {
-            self.log
-                .iter()
-                .position(|line| line.to_string().trim_start().starts_with('❯'))
-                .map(|i| {
-                    Paragraph::new(self.log[..i].to_vec())
-                        .wrap(Wrap { trim: false })
-                        .line_count(chat.width) as u16
-                })
-        } else {
-            None
-        };
-        let para = Paragraph::new(self.log).wrap(Wrap { trim: false });
-        let offset = para
-            .line_count(chat.width)
-            .saturating_sub(chat.height as usize)
-            .min(u16::MAX as usize) as u16;
-        let offset = selected.map_or(offset, |pos| offset.min(pos));
-        frame.render_widget(para.scroll((offset.saturating_sub(self.scroll), 0)), chat);
-        let content: Vec<_> = rows
-            .iter()
-            .skip(first)
-            .take(lines)
-            .enumerate()
-            .map(|(i, s)| {
-                let prefix = if self.editing && first + i == 0 {
-                    "❯ "
-                } else {
-                    "  "
-                };
-                Line::from(vec![
-                    prefix.cyan().bold(),
-                    if self.input.text.is_empty() {
-                        if self.modal {
-                            "Ketik di sini…"
-                        } else {
-                            "Tulis pesan atau ketik /…"
-                        }
-                        .dark_gray()
-                    } else {
-                        Span::raw(s.as_str())
-                    },
-                    if first + i + 1 == rows.len() {
-                        self.suggestion.unwrap_or("").dark_gray().italic()
-                    } else {
-                        Span::raw("")
-                    },
-                ])
-            })
-            .collect();
-        let block = Block::new()
-            .borders(ratatui::widgets::Borders::TOP)
-            .border_style(Style::new().cyan())
-            .title(self.activity.cyan().bold());
-        frame.render_widget(Paragraph::new(content).block(block), bar);
-        frame.render_widget(Line::from(self.status).cyan(), footer);
-        if self.editing {
-            frame.set_cursor_position((bar.x + 2 + x as u16, bar.y + 1 + (y - first) as u16));
-        }
-        if !self.color {
-            for cell in &mut frame.buffer_mut().content {
-                cell.fg = Color::Reset;
-                cell.bg = Color::Reset;
-            }
-        }
-    }
-}
-
 #[test]
 fn compact_layout() {
     for (w, h) in [(18, 5), (52, 14), (110, 32)] {
@@ -767,12 +739,16 @@ fn compact_layout() {
             View {
                 log: vec![],
                 input: &input,
-                modal: false,
-                suggestion: None,
-                editing: true,
-                status: "ollama".into(),
+                popup: None,
+                commands: &[],
+                selected: None,
+                provider: "Ollama",
+                model: "demo",
+                recording: "",
+                rail: "",
+                busy: false,
                 activity: String::new(),
-                scroll: 0,
+                scroll: &mut 0,
                 color: false,
             }
             .draw(f)
