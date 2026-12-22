@@ -75,7 +75,62 @@ fn welcome(f: &mut Frame, area: Rect) {
     f.render_widget(Paragraph::new(lines).centered(), target);
 }
 
+#[derive(Default)]
+pub(super) struct Buttons {
+    bar: Rect,
+    chat: bool,
+    pub page_step: u16,
+}
+
+impl Buttons {
+    // Keep the hit area in terminal cells, using the actual rendered border.
+    fn render(&mut self, f: &mut Frame, border: Rect, chat: bool) {
+        let width = if chat { 13 } else { 7 };
+        if border.width < width + 2 || border.height == 0 {
+            return;
+        }
+        self.chat = chat;
+        self.bar = Rect::new(border.right() - width - 1, border.bottom() - 1, width, 1);
+        let text = if chat {
+            "[▲] [▼] [End]"
+        } else {
+            "[▲] [▼]"
+        };
+        f.render_widget(Line::from(text.fg(MINT).bg(SURFACE).bold()), self.bar);
+    }
+
+    pub fn key(&self, mouse: event::MouseEvent) -> Option<KeyCode> {
+        use event::MouseEventKind::*;
+        if self.bar.is_empty() {
+            return None;
+        }
+        let up = match mouse.kind {
+            ScrollUp => true,
+            ScrollDown => false,
+            Down(event::MouseButton::Left)
+                if self.bar.contains(Position::new(mouse.column, mouse.row)) =>
+            {
+                match mouse.column - self.bar.x {
+                    0..=2 => true,
+                    4..=6 => false,
+                    8..=12 if self.chat => return Some(KeyCode::End),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some(match (self.chat, up) {
+            (true, true) => KeyCode::PageUp,
+            (true, false) => KeyCode::PageDown,
+            (false, true) => KeyCode::Up,
+            (false, false) => KeyCode::Down,
+        })
+    }
+}
+
 pub(super) struct Popup<'a> {
+    pub choices: bool,
+    pub form_scroll: &'a mut u16,
     pub lines: Vec<Line<'static>>,
     pub field: editor::Editor,
     pub editing: bool,
@@ -83,7 +138,7 @@ pub(super) struct Popup<'a> {
 }
 
 impl Popup<'_> {
-    fn draw(mut self, f: &mut Frame, area: Rect) {
+    fn draw(mut self, f: &mut Frame, area: Rect, buttons: &mut Buttons) {
         let title = self.lines.remove(0).to_string();
         let panel = self.offset.is_some();
         let w = area
@@ -119,6 +174,9 @@ impl Popup<'_> {
         let top = if let Some(offset) = self.offset {
             *offset = (*offset).min(max);
             *offset
+        } else if !self.choices {
+            *self.form_scroll = (*self.form_scroll).min(max);
+            *self.form_scroll
         } else {
             focus.map_or(max, |i| i.saturating_sub(body_area.height / 2).min(max))
         };
@@ -133,6 +191,9 @@ impl Popup<'_> {
                 .border_style(Style::new().fg(EDGE));
             inner = block.inner(controls);
             f.render_widget(block, controls);
+        }
+        if self.choices || max > 0 {
+            buttons.render(f, rect, false);
         }
         if self.editing {
             editor(f, inner, &self.field, None, true);
@@ -187,7 +248,13 @@ fn editor(f: &mut Frame, area: Rect, input: &editor::Editor, suffix: Option<&str
     f.set_cursor_position((area.x + 2 + x as u16, area.y + (y - first) as u16));
 }
 
-fn picker(f: &mut Frame, area: Rect, choices: &[commands::Entry], index: usize) {
+fn picker(
+    f: &mut Frame,
+    area: Rect,
+    choices: &[commands::Entry],
+    index: usize,
+    buttons: &mut Buttons,
+) {
     if choices.is_empty() || area.height < 3 {
         return;
     }
@@ -213,6 +280,9 @@ fn picker(f: &mut Frame, area: Rect, choices: &[commands::Entry], index: usize) 
         format!(" {}/{} ", selected + 1, choices.len())
     };
     let inner = card(f, rect, Line::from(title.fg(MINT).bold()), MINT);
+    if choices.len() > 1 {
+        buttons.render(f, rect, false);
+    }
     if detail > 0 {
         f.render_widget(
             Line::from(choices[selected].1.fg(MUTED)),
@@ -257,7 +327,7 @@ pub(super) struct View<'a> {
 }
 
 impl View<'_> {
-    pub fn draw(self, f: &mut Frame) {
+    pub fn draw(self, f: &mut Frame, buttons: &mut Buttons) {
         let area = f.area();
         if area.width < 5 || area.height < 4 {
             return;
@@ -374,14 +444,17 @@ impl View<'_> {
         };
         f.render_widget(Line::from(hints.fg(MUTED)), footer);
         f.render_widget(Line::from(extra.fg(LILAC)).right_aligned(), footer);
-        if let Some(i) = selected {
-            picker(f, chat, self.commands, i);
-        }
+
         if let Some(popup) = self.popup {
             for cell in &mut f.buffer_mut().content {
                 cell.set_fg(EDGE).set_bg(BASE);
             }
-            popup.draw(f, area);
+            popup.draw(f, area, buttons);
+        } else if let Some(i) = selected {
+            picker(f, chat, self.commands, i, buttons);
+        } else if offset > 0 {
+            buttons.page_step = chat.height.saturating_sub(1).clamp(1, 8);
+            buttons.render(f, if small { footer } else { top }, true);
         }
         if !self.color {
             for cell in &mut f.buffer_mut().content {
@@ -407,13 +480,52 @@ mod tests {
     }
 
     #[test]
+    fn mouse_targets_visible_buttons_only() {
+        use event::{MouseEvent, MouseEventKind::*};
+        let mut term = Terminal::new(TestBackend::new(80, 18)).unwrap();
+        let mut buttons = Buttons::default();
+        let mouse = |column, row, kind| MouseEvent {
+            column,
+            row,
+            kind,
+            modifiers: KeyModifiers::NONE,
+        };
+        let left = Down(event::MouseButton::Left);
+        assert_eq!(buttons.key(mouse(2, 2, ScrollUp)), None);
+        term.draw(|f| buttons.render(f, Rect::new(1, 0, 78, 2), true))
+            .unwrap();
+        assert_eq!(buttons.key(mouse(66, 1, left)), Some(KeyCode::PageUp));
+        assert_eq!(buttons.key(mouse(70, 1, left)), Some(KeyCode::PageDown));
+        assert_eq!(buttons.key(mouse(76, 1, left)), Some(KeyCode::End));
+        assert_eq!(buttons.key(mouse(76, 2, left)), None);
+        assert_eq!(buttons.key(mouse(68, 1, left)), None);
+        assert_eq!(
+            buttons.key(mouse(2, 2, ScrollDown)),
+            Some(KeyCode::PageDown)
+        );
+        term.draw(|f| buttons.render(f, Rect::new(2, 2, 42, 7), false))
+            .unwrap();
+        assert_eq!(buttons.key(mouse(76, 1, left)), None);
+        assert_eq!(buttons.key(mouse(37, 8, left)), Some(KeyCode::Up));
+        assert_eq!(buttons.key(mouse(2, 2, ScrollDown)), Some(KeyCode::Down));
+    }
+
+    #[test]
     fn last_choice_and_description_stay_visible() {
         let commands = commands::matches("/");
         let (command, tip) = commands.last().unwrap();
         for (width, height) in [(36, 5), (88, 19)] {
             let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-            term.draw(|f| picker(f, f.area(), &commands, commands.len() - 1))
-                .unwrap();
+            term.draw(|f| {
+                picker(
+                    f,
+                    f.area(),
+                    &commands,
+                    commands.len() - 1,
+                    &mut Buttons::default(),
+                )
+            })
+            .unwrap();
             let view = contents(&term);
             assert!(view.contains(&format!("❯ {command}")));
             assert!(view.contains(tip));
@@ -426,12 +538,14 @@ mod tests {
         let mut offset = u16::MAX;
         term.draw(|f| {
             Popup {
+                choices: false,
+                form_scroll: &mut 0,
                 lines: help_panel(),
                 field: editor::Editor::default(),
                 editing: false,
                 offset: Some(&mut offset),
             }
-            .draw(f, f.area())
+            .draw(f, f.area(), &mut Buttons::default())
         })
         .unwrap();
         assert!((1..u16::MAX).contains(&offset));

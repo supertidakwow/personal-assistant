@@ -14,9 +14,17 @@ pub async fn dashboard(cfg: Config, first: bool) -> Result<()> {
         "Dashboard memerlukan terminal interaktif. Gunakan peron /help."
     );
     let mut term = ratatui::init();
-    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        event::EnableBracketedPaste,
+        event::EnableMouseCapture
+    );
     let result = interact(&mut term, cfg, first).await;
-    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        event::DisableMouseCapture,
+        event::DisableBracketedPaste
+    );
     ratatui::restore();
     result
 }
@@ -37,6 +45,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
     let mut tokens = 0;
     let mut completion = Some(0usize);
     let mut panel: Option<Vec<Line<'static>>> = None;
+    let mut form_scroll = u16::MAX;
     let mut panel_offset = 0u16;
     let mut busy = false;
     let mut scroll = 0u16;
@@ -232,6 +241,8 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             Some(Popup {
                 lines,
                 field,
+                choices: w.has_choices(),
+                form_scroll: &mut form_scroll,
                 editing: w.editing(),
                 offset: None,
             })
@@ -241,6 +252,8 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
             Some(Popup {
                 lines,
                 field,
+                choices: p.has_choices(),
+                form_scroll: &mut form_scroll,
                 editing: p.editing(),
                 offset: None,
             })
@@ -249,6 +262,8 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 let mut field = editor::Editor::default();
                 field.replace("Esc  Kembali ke chat".into());
                 Popup {
+                    choices: false,
+                    form_scroll: &mut form_scroll,
                     lines: lines.clone(),
                     field,
                     editing: false,
@@ -256,6 +271,10 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 }
             })
         };
+        let form = popup
+            .as_ref()
+            .is_some_and(|p| !p.choices && p.offset.is_none());
+        let mut buttons = screen::Buttons::default();
         let provider = cfg.provider_label();
         term.draw(|frame| {
             View {
@@ -273,7 +292,7 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 scroll: &mut scroll,
                 color,
             }
-            .draw(frame)
+            .draw(frame, &mut buttons)
         })?;
         // Wake quickly for the first token without redrawing an unchanged
         // transcript 50 times a second while the provider is still loading.
@@ -302,12 +321,48 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 input.insert(&s);
                 continue;
             }
+            Event::Mouse(mouse) => {
+                let Some(code) = buttons.key(mouse) else {
+                    continue;
+                };
+                if form {
+                    form_scroll = if code == KeyCode::Up {
+                        form_scroll.saturating_sub(1)
+                    } else {
+                        form_scroll.saturating_add(1)
+                    };
+                    continue;
+                }
+                if panel.is_none() && wizard.is_none() && preferences.is_none() && !menu {
+                    let step = if matches!(mouse.kind, event::MouseEventKind::Down(_)) {
+                        buttons.page_step
+                    } else {
+                        buttons.page_step.min(3)
+                    };
+                    scroll = match code {
+                        KeyCode::PageUp => scroll.saturating_add(step),
+                        KeyCode::PageDown => scroll.saturating_sub(step),
+                        _ => 0,
+                    };
+                    continue;
+                }
+                code.into()
+            }
             Event::Key(k) => k,
             _ => continue,
         };
         if key.kind == KeyEventKind::Release {
             continue;
         }
+        if form && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            form_scroll = if key.code == KeyCode::PageUp {
+                form_scroll.saturating_sub(5)
+            } else {
+                form_scroll.saturating_add(5)
+            };
+            continue;
+        }
+        form_scroll = u16::MAX;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if let Some(w) = wizard.as_mut()
             && !(ctrl && matches!(key.code, KeyCode::Char('q' | 'c')))
@@ -447,8 +502,8 @@ async fn interact(term: &mut ratatui::DefaultTerminal, mut cfg: Config, first: b
                 scroll = 0;
             }
             KeyCode::End if scroll > 0 => scroll = 0,
-            KeyCode::PageUp => scroll = scroll.saturating_add(8),
-            KeyCode::PageDown => scroll = scroll.saturating_sub(8),
+            KeyCode::PageUp => scroll = scroll.saturating_add(buttons.page_step),
+            KeyCode::PageDown => scroll = scroll.saturating_sub(buttons.page_step),
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => input.edit(key),
             KeyCode::Enter
                 if matches!(
@@ -577,7 +632,7 @@ fn help_panel() -> Vec<Line<'static>> {
         Line::from("  Panduan singkat".fg(MINT).bold()),
         Line::raw("  /  Cari perintah    ↑↓  Pilih    Tab  Isi"),
         Line::raw("  Ctrl+J  Baris baru    Ctrl+L  Bersihkan chat"),
-        Line::raw("  PgUp/PgDn  Gulir    End  Pesan terbaru"),
+        Line::raw("  Roda mouse atau PgUp/PgDn  Gulir    End  Terbaru"),
         Line::raw("  Esc  Batal    Ctrl+Q  Keluar"),
         Line::raw(""),
     ];
@@ -752,7 +807,7 @@ fn compact_layout() {
                 scroll: &mut 0,
                 color: false,
             }
-            .draw(f)
+            .draw(f, &mut screen::Buttons::default())
         })
         .unwrap();
         assert!(

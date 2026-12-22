@@ -415,6 +415,9 @@ impl Preferences {
         }
         Ok(Action::Stay)
     }
+    pub fn has_choices(&self) -> bool {
+        matches!(self.page, Home | List) || (self.page == Devices && self.scan.is_none())
+    }
     pub fn editing(&self) -> bool {
         self.page == Edit && !self.current().toggle()
     }

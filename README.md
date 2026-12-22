@@ -139,7 +139,9 @@ JSON tanpa dekorasi. Kesalahan perintah sekali jalan dikirim ke stderr.
 - ↑↓ menelusuri 100 input terakhir di memori sesi. `/history` dan `/list` membuka panel sementara. Esc kembali, PgUp/PgDn menggulir.
 - Jawaban chat mengalir sebagai teks dan ditata sebagai Markdown setelah selesai. Esc membatalkan permintaan. Tindakan alat yang sudah dijalankan bisa tetap berlaku. Periksa `/list` jika perlu.
 - Ctrl+L atau `/clear` membersihkan percakapan dan konteks AI saat idle. Riwayat input tetap tersedia hingga keluar dengan Ctrl+Q atau Ctrl+C.
-- PgUp/PgDn menggulir chat. End kembali ke pesan terbaru. Secara bawaan konteks AI menyimpan dua pasang pesan terakhir. Perintah sekali jalan melewati wizard dan mengembalikan hasil lengkap.
+- Gulir dengan roda mouse atau klik `[▲]` dan `[▼]`. Di chat, tombol muncul di kanan atas saat pesan melebihi tinggi layar. Klik `[End]` untuk kembali ke pesan terbaru. PgUp/PgDn dan End juga bisa dipakai.
+- Saat panel atau menu `/` terbuka, roda mouse dan tombol di tepi bawah menggerakkan pilihan atau menggulir isi panel. Enter mengonfirmasi pilihan. Di Windows Terminal, tahan Shift saat menyeleksi teks dengan mouse.
+- Secara bawaan konteks AI menyimpan dua pasang pesan terakhir. Perintah sekali jalan melewati wizard dan mengembalikan hasil lengkap.
 - `/remind 14:30 Minum air`, `/list`, dan `/delete 14:30` berjalan tanpa model. Penghapusan mencakup semua pesan pada jam itu.
 - Pengingat sekali pakai disimpan di SQLite. Aktifkan proses latar Windows di bawah untuk menerima notifikasi setelah dashboard ditutup.
 - `/profile` membaca profil. `/profile Saya suka jawaban pendek` mengganti seluruh isi. Untuk menyunting dengan model, awali pesan dengan “ubah profil” atau “update my profile”. Salinan sebelumnya disimpan di `profile.md.bak`.

@@ -126,6 +126,9 @@ impl Wizard {
         })
     }
 
+    pub fn has_choices(&self) -> bool {
+        self.page == Provider || (self.page == Model && !self.models.is_empty())
+    }
     pub fn editing(&self) -> bool {
         matches!(self.page, Key | Model | Url)
     }
