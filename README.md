@@ -134,6 +134,18 @@ menyimpan pengingat dan waktu pengirimannya. SQLite sudah disertakan lewat
 Jika ada data tidak valid, perbaiki JSON lalu coba lagi. Seluruh impor
 dibatalkan jika salah satu entri tidak valid.
 
+Peron mengaktifkan WAL secara otomatis saat membuka penyimpanan untuk
+menulis, termasuk pada database lama. Koneksi penulis memakai
+`synchronous=FULL`. Simpan database di disk lokal. Saat Peron berjalan,
+berkas `-wal` dan `-shm` bisa muncul di samping database. Untuk membuat
+cadangan gunakan fitur backup SQLite atau tutup dashboard dan hentikan
+worker sebelum menyalin database beserta berkas pendampingnya.
+
+Jika proses lain sedang menulis, SQLite menunggu dengan jeda 1–10 ms
+hingga lima detik per perebutan kunci. Bila muncul pesan database masih
+dipakai, pastikan aplikasi lain tidak menahan transaksi. Perintah lokal
+seperti `/list`, `/remind`, dan `/delete` tidak perlu memuat pengaturan AI.
+
 `/remind 14:30 Rapat tim` memilih pukul 14.30 waktu lokal hari ini atau
 besok jika jamnya sudah lewat. Pengingat untuk menit sekarang langsung
 jatuh tempo. Setelah komputer tertidur atau mati, pengingat yang terlewat
@@ -286,3 +298,37 @@ Implementasi Rust ini mengadaptasi pola [kontrol rekaman](https://github.com/obs
 dan [meter audio](https://github.com/obs-rust/obs-studio/blob/44280162addc277bb01f02b03b3135dab5416fda/rust/obs-audio-controls/src/volmeter.rs)
 dari obs-rust/obs-studio. Peron memakai panel Win32 dan dua proses FFmpeg
 untuk pengambilan audio DirectShow dan pengodean. OBS tidak perlu dipasang.
+
+## Benchmark pengingat
+
+Jalankan dari direktori proyek dengan Python 3 dan SQLite lokal.
+
+```sh
+cargo build --locked --bin peron
+python3 scripts/bench-reminders.py --csv hasil.csv
+```
+
+Gunakan nama berkas CSV baru. Skrip juga menerima `--binary`, `--rounds`
+dan `--seconds`. Tiap putaran memakai direktori sementara berisi 100
+pengingat. Delapan proses CLI paralel menjalankan siklus `/remind`,
+`/list`, dan `/delete`. Waktu mencakup peluncuran proses hingga hasilnya
+diterima. Skrip memeriksa respons JSON, data awal, dan integritas SQLite.
+P95 dan P99 memakai peringkat terdekat ke atas dari seluruh sampel.
+
+Hasil build debug pada Linux cloud dengan kuota empat CPU. Setiap putaran
+berlangsung 60 detik. Baris gabungan memakai semua sampel dari tiga putaran P0.
+
+| Versi | Perintah | P50 (ms) | P95 (ms) | P99 (ms) | Perintah/detik |
+|---|---:|---:|---:|---:|---:|
+| Awal 029214f, sesi terdahulu | 6.864 | 37,57 | 212,78 | 653,86 | 114,02 |
+| Awal 029214f, diuji ulang di sesi P0 | 12.588 | 17,77 | 122,24 | 366,34 | 209,54 |
+| P0 putaran 1 | 22.497 | 13,17 | 56,11 | 68,28 | 374,78 |
+| P0 putaran 2 | 19.605 | 16,42 | 62,49 | 82,91 | 326,31 |
+| P0 putaran 3 | 20.163 | 15,74 | 61,78 | 84,51 | 335,76 |
+| P0 gabungan | 62.265 | 15,01 | 60,05 | 78,77 | 345,61 |
+
+Ketiga putaran P0 selesai tanpa kegagalan. P99 gabungan per perintah
+mencapai 84,79 ms untuk `/remind`, 29,55 ms untuk `/list`, dan 85,37 ms
+untuk `/delete`. P95 gabungan melampaui target 60 ms sebesar 0,05 ms.
+Hasil dipengaruhi beban mesin dan latensi disk. Pengukuran ini tidak
+mencakup inferensi AI, audio, atau pengiriman notifikasi Windows.
